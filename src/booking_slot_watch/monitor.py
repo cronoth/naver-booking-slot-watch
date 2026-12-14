@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .config import ConfigError, active_monitors, group_requests
+from .config import ConfigError, active_monitors, group_requests, sale_ended
 from .http_client import FetchError
 from .maxerve import MaxerveClient
 from .models import (
@@ -168,7 +168,7 @@ def check_once(
             skipped = sum(len(r.slots) for r in requests[index:])
             logger.error("종료 시각이 임박해 남은 회차 %d건을 시작하지 않는다", skipped)
             break
-        for observation in _observe(clients, request):
+        for observation in _observe(clients, request, now):
             checked += 1
             slot_failed, sent = _apply_target(
                 state,
@@ -199,12 +199,12 @@ def check_once(
     )
 
 
-def _observe(clients: Clients, request: FetchRequest) -> list[Observation]:
+def _observe(clients: Clients, request: FetchRequest, now: datetime) -> list[Observation]:
     if isinstance(request, ScheduleRequest):
         return _observe_schedule(clients.naver, request)
     if isinstance(request, ValetRequest):
         return _observe_valet(clients.maxerve, request)
-    return _observe_product(clients.yanolja, request)
+    return _observe_product(clients.yanolja, request, now)
 
 
 def _observe_schedule(client: NaverBookingClient, request: ScheduleRequest) -> list[Observation]:
@@ -236,7 +236,9 @@ def _observe_schedule(client: NaverBookingClient, request: ScheduleRequest) -> l
     return observations
 
 
-def _observe_product(client: YanoljaClient, request: VariantRequest) -> list[Observation]:
+def _observe_product(
+    client: YanoljaClient, request: VariantRequest, now: datetime
+) -> list[Observation]:
     product, error = _fetch(
         lambda: client.fetch_product(request.product.product_id),
         slots=request.slots,
@@ -260,16 +262,19 @@ def _observe_product(client: YanoljaClient, request: VariantRequest) -> list[Obs
             )
             continue
         # 수량 필드는 재고가 아니다. 판매 중이면 1, 아니면 0으로만 판정한다.
+        # 첫 조회 전에는 끝을 몰라 조회했다. 이미 끝났으면 판매 중이라고 나와도 알리지
+        # 않는다. 네이버가 재고를 돌려줘도 이미 시작된 회차는 알리지 않는 것과 같다.
+        on_sale = variant.on_sale and not sale_ended(variant.sale_end_date, now)
         observations.append(
             Observation(
                 monitor=monitor,
                 key=variant_key(monitor.id, variant_id),
                 log_label=log_label,
                 notify_label=variant.name,
-                remaining=1 if variant.on_sale else 0,
+                remaining=1 if on_sale else 0,
                 failure=None,
                 show_remaining=False,
-                details=(f"상태: 판매 중({variant.status_code})",) if variant.on_sale else (),
+                details=(f"상태: 판매 중({variant.status_code})",) if on_sale else (),
                 sale_end_date=variant.sale_end_date,
             )
         )
