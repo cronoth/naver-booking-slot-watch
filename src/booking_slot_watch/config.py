@@ -5,7 +5,7 @@
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import date, datetime, time
 from pathlib import Path
@@ -28,6 +28,7 @@ from .models import (
     VariantSlotRequest,
     YanoljaProduct,
 )
+from .state import variant_key
 
 CONFIG_VERSION = 1
 DEFAULT_THRESHOLD = 1
@@ -41,6 +42,10 @@ _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIME_PATTERN = re.compile(r"^\d{2}:\d{2}$")
 
 KST = ZoneInfo("Asia/Seoul")
+
+#: 시각이 원래 없는 끝(날짜만 쓴 expires_at, 야놀자 판매 종료일)은 그날 이 시각이다.
+#: 예약 대상이 되는 시각(네이버 회차, maxerve 입차 시각)은 기본값 없이 필수다.
+END_OF_DAY = time(23, 59)
 
 # 오타를 조용히 무시하면 안 된다. `expires_at`을 `expire_at`으로 잘못 쓰면
 # 만료가 사라져 감시가 영구히 이어진다.
@@ -149,8 +154,14 @@ def load_config(path: Path) -> Config:
     )
 
 
-def active_monitors(config: Config, now: datetime) -> tuple[MonitorConfig, ...]:
-    """지금 조회할 가치가 있는 모니터만, 지난 회차를 걷어낸 상태로 돌려준다."""
+def active_monitors(
+    config: Config, now: datetime, *, sale_ends: Mapping[str, date]
+) -> tuple[MonitorConfig, ...]:
+    """지금 조회할 가치가 있는 모니터만, 끝난 대상을 걷어낸 상태로 돌려준다.
+
+    `sale_ends`는 조회로 알아낸 야놀자 옵션별 판매 종료일이다(상태 키 → 날짜,
+    `state.sale_end_dates`). 생략하면 야놀자 감시가 끝나지 않으므로 필수다.
+    """
     now_kst = now.astimezone(KST)
     active: list[MonitorConfig] = []
     for monitor in config.monitors:
@@ -159,9 +170,16 @@ def active_monitors(config: Config, now: datetime) -> tuple[MonitorConfig, ...]:
         if monitor.expires_at is not None and now > monitor.expires_at:
             continue
         if isinstance(monitor.identifiers, YanoljaProduct):
-            # 회차 시각이 없다. 판매 종료는 expires_at이 담당한다.
-            if monitor.variants:
-                active.append(monitor)
+            # 판매 종료일에는 시각이 없어 그날 23:59에 빠진다. 첫 조회 전에는 아직
+            # 모르므로 남긴다. 조회해야 종료일을 알 수 있다.
+            variants = tuple(
+                variant_id
+                for variant_id in monitor.variants
+                if (end := sale_ends.get(variant_key(monitor.id, variant_id))) is None
+                or datetime.combine(end, END_OF_DAY, tzinfo=KST) > now_kst
+            )
+            if variants:
+                active.append(replace(monitor, variants=variants))
             continue
         # 네이버 회차 시각과 maxerve 입차 시각은 같게 다룬다. 그 시각이 되면 빠진다.
         targets = tuple(
@@ -293,10 +311,6 @@ def _build_monitor(
         variants = _parse_variants(entry.get("variants"))
         if enabled and not variants:
             raise ConfigError("활성 야놀자 모니터에는 최소 하나의 variant가 필요하다")
-        if enabled and expires_at is None:
-            # 회차 시각이 없어 지난 회차 걷어내기가 적용되지 않는다. 만료가 없으면
-            # has-active-targets가 영원히 0을 내고 Actions 연결 실행이 끝나지 않는다.
-            raise ConfigError("활성 야놀자 모니터에는 expires_at이 필요하다(자동 종료 조건이 없다)")
         if threshold != 1:
             # 판매 상태만 보므로 remaining은 0 또는 1이다. 2 이상이면 알림이 영원히 안 간다.
             raise ConfigError(
@@ -400,10 +414,17 @@ def _parse_time(value: Any, target_date: date) -> time:
 
 
 def _parse_expires_at(value: Any) -> datetime | None:
+    """ISO 8601 시각(offset 필수). 날짜만 쓰면 그날 23:59 KST다."""
     if value is None:
         return None
     if not isinstance(value, str):
         raise ConfigError(f"expires_at는 ISO 8601 문자열이어야 한다: {value!r}")
+    if _DATE_PATTERN.match(value):
+        try:
+            end_date = _parse_date(value)
+        except ConfigError as exc:
+            raise ConfigError(f"expires_at: {exc}") from exc
+        return datetime.combine(end_date, END_OF_DAY, tzinfo=KST)
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError as exc:

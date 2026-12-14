@@ -38,6 +38,7 @@ from .state import (
     mark_error_alert_sent,
     mark_notified,
     mark_send_failed,
+    sale_end_dates,
     save_state,
     slot_key,
     valet_key,
@@ -120,6 +121,8 @@ class Observation:
     #: 알림 본문에 수량 줄을 넣을지. 야놀자는 판매 상태만 보므로 넣지 않는다.
     show_remaining: bool
     details: tuple[str, ...] = ()
+    #: 조회로 알아낸 판매 종료일(야놀자). 상태에 남겨 감시 끝으로 쓴다.
+    sale_end_date: date | None = None
 
 
 def should_send_heartbeat(last_sent: date | None, now: datetime) -> bool:
@@ -153,7 +156,7 @@ def check_once(
     `on_notified`는 알림 전송에 성공한 직후 호출한다. 상태 저장을 이 함수가 끝날
     때까지 미루면, 뒤 그룹 조회가 길어지는 동안 작업이 취소돼 기록이 사라진다.
     """
-    monitors = active_monitors(config, now)
+    monitors = active_monitors(config, now, sale_ends=sale_end_dates(state))
     requests = group_requests(monitors)
     slots_active = sum(len(request.slots) for request in requests)
 
@@ -266,6 +269,7 @@ def _observe_product(client: YanoljaClient, request: VariantRequest) -> list[Obs
                 failure=None,
                 show_remaining=False,
                 details=(f"상태: 판매 중({variant.status_code})",) if variant.on_sale else (),
+                sale_end_date=variant.sale_end_date,
             )
         )
     return observations
@@ -354,6 +358,9 @@ def _apply_target(
         previous = None
 
     def store(slot: SlotState) -> None:
+        # 조회 실패면 `sale_end_date`가 없다. 그때는 이전에 알아낸 값을 그대로 둔다.
+        if observation.sale_end_date is not None:
+            slot = replace(slot, sale_end_date=observation.sale_end_date)
         state.slots[key] = replace(slot, fingerprint=fingerprint)
 
     if observation.remaining is None:

@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -99,7 +100,18 @@ def test_parses_variants_from_real_page_shape() -> None:
     assert premium.group_name == "프리미엄"
     assert premium.group_status_code == "SOLD_OUT"
     assert premium.on_sale is False
+    assert premium.sale_end_date == date(2026, 11, 8)
     assert product.variants[15375318].on_sale is True
+
+
+@pytest.mark.parametrize("bad", [None, "2026/11/08", "2026-02-30", "20261108", 20261108])
+def test_unreadable_sale_end_date_is_malformed(bad: Any) -> None:
+    """판매 종료일은 감시 끝이다. 못 읽으면 끝을 지어내지 않고 조회 실패로 다룬다."""
+    data = next_data()
+    product_of(data)["productOptionGroups"][0]["variants"][0]["saleEndDate"] = bad
+    with pytest.raises(YanoljaApiError) as exc:
+        parse_product_page(render(data), PRODUCT_ID)
+    assert exc.value.kind == "malformed_response"
 
 
 @pytest.mark.parametrize("status", ["SOLD_OUT", "SALE_END", "HIDDEN", ""])
@@ -168,7 +180,9 @@ def test_product_id_mismatch_is_malformed() -> None:
     assert exc.value.kind == "malformed_response"
 
 
-@pytest.mark.parametrize("field", ["variantId", "variantName", "variantStatusCode"])
+@pytest.mark.parametrize(
+    "field", ["variantId", "variantName", "variantStatusCode", "saleEndDate"]
+)
 def test_missing_variant_field_is_malformed(field: str) -> None:
     data = next_data()
     del product_of(data)["productOptionGroups"][0]["variants"][0][field]

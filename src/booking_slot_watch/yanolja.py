@@ -14,6 +14,7 @@
 import json
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from .http_client import FetchError, RetryingClient
@@ -35,6 +36,7 @@ DEFAULT_HEADERS = {
 _NEXT_DATA = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
 )
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class YanoljaApiError(FetchError):
@@ -48,6 +50,8 @@ class VariantAvailability:
     status_code: str
     group_name: str
     group_status_code: str
+    #: 판매 종료일. 시각이 없으므로 감시는 그날 23:59에 끝난다.
+    sale_end_date: date
 
     @property
     def on_sale(self) -> bool:
@@ -138,7 +142,19 @@ def _parse_variant(raw: Any, group_name: str, group_status: str) -> VariantAvail
         status_code=_required_str(raw, "variantStatusCode"),
         group_name=group_name,
         group_status_code=group_status,
+        sale_end_date=_required_date(raw, "saleEndDate"),
     )
+
+
+def _required_date(raw: dict[str, Any], key: str) -> date:
+    """`YYYY-MM-DD`만 받는다. 감시 끝이 되는 값이라 못 읽으면 지어내지 않고 실패한다."""
+    value = _required_str(raw, key)
+    if not _ISO_DATE.match(value):
+        raise _malformed(f"{key}가 YYYY-MM-DD가 아니다: {value!r}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise _malformed(f"{key}가 실제 날짜가 아니다: {value!r}") from exc
 
 
 def _required_int(raw: dict[str, Any], key: str) -> int:

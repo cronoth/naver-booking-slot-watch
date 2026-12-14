@@ -203,6 +203,30 @@ def test_has_active_targets_counts_variants(
     assert "slots=2" in caplog.text
 
 
+def write_sale_ends(tmp_path: Path, ends: dict[int, str]) -> None:
+    """조회가 남긴 것처럼 옵션별 판매 종료일을 상태 파일에 쓴다."""
+    slots = {
+        f"vivaldi:variant:{variant_id}": {"status": "sold_out", "sale_end_date": end}
+        for variant_id, end in ends.items()
+    }
+    (tmp_path / "state.json").write_text(
+        json.dumps({"version": 1, "slots": slots}), encoding="utf-8"
+    )
+
+
+def test_has_active_targets_stops_after_every_recorded_sale_end(tmp_path: Path) -> None:
+    """expires_at 없는 야놀자 감시는 상태 파일의 판매 종료일로 끝난다. 연결 실행이 멈춰야 한다."""
+    config = write_yanolja_config(tmp_path, expires_at=None)
+    write_sale_ends(tmp_path, {15375322: "2020-01-01", 15375323: "2020-01-02"})
+    assert cli(tmp_path, "has-active-targets", config) == EXIT_NO_ACTIVE_TARGETS
+
+
+def test_has_active_targets_keeps_running_until_the_sale_end_is_known(tmp_path: Path) -> None:
+    config = write_yanolja_config(tmp_path, expires_at=None)
+    write_sale_ends(tmp_path, {15375322: "2020-01-01"})
+    assert cli(tmp_path, "has-active-targets", config) == EXIT_OK
+
+
 @responses.activate
 def test_check_once_handles_a_yanolja_monitor(tmp_path: Path) -> None:
     add_page(yanolja_page())

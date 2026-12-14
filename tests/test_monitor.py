@@ -760,7 +760,43 @@ def test_yanolja_fetch_failure_preserves_the_previous_state(tmp_path: Path) -> N
     assert (slot.status, slot.remaining) == ("sold_out", 0)
     assert slot.consecutive_errors == 1
     assert slot.last_error == "malformed_response"
+    assert slot.sale_end_date == date_type(2026, 11, 8), "실패가 알고 있던 끝을 지우면 안 된다"
     assert (outcome.slots_checked, outcome.slots_failed) == (1, 1)
+
+
+@responses.activate
+def test_yanolja_check_records_the_variant_sale_end_date(tmp_path: Path) -> None:
+    """설정에 expires_at이 없어도 끝을 알 수 있게, 페이지의 판매 종료일을 상태에 남긴다."""
+    add_page(yanolja_page())
+    entry = yanolja_entry()
+    del entry["expires_at"]
+
+    run(write_config(tmp_path, [entry]), state := State())
+
+    assert state.slots[variant_key("vivaldi", PREMIUM_V300)].sale_end_date == date_type(2026, 11, 8)
+
+
+@responses.activate
+def test_variant_past_its_recorded_sale_end_is_not_fetched(tmp_path: Path) -> None:
+    entry = yanolja_entry()
+    del entry["expires_at"]
+    ended = SlotState(
+        status="sold_out",
+        remaining=0,
+        last_checked_at=NOW,
+        last_changed_at=NOW,
+        last_notified_remaining=None,
+        consecutive_errors=0,
+        last_error=None,
+        fingerprint="yanolja/10374449",
+        sale_end_date=date_type(2026, 7, 27),
+    )
+    state = State(slots={variant_key("vivaldi", PREMIUM_V300): ended})
+
+    outcome = run(write_config(tmp_path, [entry]), state)
+
+    assert outcome.slots_active == 0
+    assert len(responses.calls) == 0
 
 
 @responses.activate
