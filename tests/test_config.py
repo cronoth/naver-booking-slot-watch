@@ -738,6 +738,12 @@ def test_active_monitors_skips_expired(tmp_path: Path) -> None:
     assert active_at(config, datetime(2026, 8, 29, 17, 0, 1, tzinfo=KST)) == ()
 
 
+def test_expires_at_ends_at_that_very_time(tmp_path: Path) -> None:
+    """다른 끝(네이버 회차·maxerve 입차 시각·야놀자 판매 종료일)처럼 그 시각이 되면 끝난다."""
+    config = load_config(write_config(tmp_path, monitors=[monitor_dict(targets=LATE_TARGET)]))
+    assert active_at(config, datetime(2026, 8, 29, 17, 0, tzinfo=KST)) == ()
+
+
 def test_active_monitors_keeps_monitor_before_expiry(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[monitor_dict(targets=LATE_TARGET)]))
     active = active_at(config, datetime(2026, 8, 29, 16, 59, tzinfo=KST))
