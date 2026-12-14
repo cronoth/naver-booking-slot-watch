@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-22T09:42:13.597005+09:00",
+  "updated_at": "2026-12-14T18:11:13.138443+09:00",
   "slots": {
     "deoksugung-20261122:2026-11-22:10:00": {
       "status": "sold_out",
@@ -11,7 +11,8 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "12/1108504/5931568"
+      "fingerprint": "12/1108504/5931568",
+      "sale_end_date": null
     },
     "deoksugung-20261122:2026-11-22:14:00": {
       "status": "sold_out",
@@ -22,7 +23,8 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "12/1108504/5931568"
+      "fingerprint": "12/1108504/5931568",
+      "sale_end_date": null
     },
     "event-20260829:2026-08-29:10:30": {
       "status": "sold_out",
@@ -33,7 +35,8 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "12/472710/7804183"
+      "fingerprint": "12/472710/7804183",
+      "sale_end_date": null
     },
     "event-20260829:2026-08-29:12:30": {
       "status": "sold_out",
@@ -44,7 +47,8 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "12/472710/7804183"
+      "fingerprint": "12/472710/7804183",
+      "sale_end_date": null
     },
     "event-20260829:2026-08-29:14:30": {
       "status": "sold_out",
@@ -55,7 +59,32 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "12/472710/7804183"
+      "fingerprint": "12/472710/7804183",
+      "sale_end_date": null
+    },
+    "icn-t1-valet-20261224:valet:2026-12-24": {
+      "status": "sold_out",
+      "remaining": 0,
+      "last_checked_at": "2026-12-14T18:11:13.138443+09:00",
+      "last_changed_at": "2026-12-14T18:11:13.138443+09:00",
+      "last_notified_remaining": 1,
+      "consecutive_errors": 0,
+      "last_error": null,
+      "error_alert_sent": false,
+      "fingerprint": "maxerve/reserve",
+      "sale_end_date": null
+    },
+    "icn-t1-valet-20261231:valet:2026-12-31": {
+      "status": "sold_out",
+      "remaining": 0,
+      "last_checked_at": "2026-12-14T18:11:13.138443+09:00",
+      "last_changed_at": "2026-12-14T15:33:15.302356+09:00",
+      "last_notified_remaining": null,
+      "consecutive_errors": 0,
+      "last_error": null,
+      "error_alert_sent": false,
+      "fingerprint": "maxerve/reserve",
+      "sale_end_date": null
     },
     "vivaldi-premium-2627:variant:15375322": {
       "status": "available",
@@ -66,7 +95,8 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "yanolja/10374449"
+      "fingerprint": "yanolja/10374449",
+      "sale_end_date": null
     },
     "vivaldi-premium-2627:variant:15375323": {
       "status": "available",
@@ -77,7 +107,8 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "yanolja/10374449"
+      "fingerprint": "yanolja/10374449",
+      "sale_end_date": null
     },
     "vivaldi-premium-2627:variant:15375324": {
       "status": "available",
@@ -88,7 +119,8 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "yanolja/10374449"
+      "fingerprint": "yanolja/10374449",
+      "sale_end_date": null
     },
     "vivaldi-premium-2627:variant:15375325": {
       "status": "sold_out",
@@ -99,11 +131,12 @@
       "consecutive_errors": 0,
       "last_error": null,
       "error_alert_sent": false,
-      "fingerprint": "yanolja/10374449"
+      "fingerprint": "yanolja/10374449",
+      "sale_end_date": null
     }
   },
   "heartbeat": {
-    "last_sent_date": "2026-11-22"
+    "last_sent_date": "2026-12-14"
   },
   "outage_alert_sent": false,
   "recovery_alert_pending": false
