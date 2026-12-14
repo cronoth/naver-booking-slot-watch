@@ -6,7 +6,7 @@
 import logging
 import random
 import time as time_module
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -153,6 +153,7 @@ def check_once(
 
     `should_continue`가 False를 돌려주면 남은 그룹을 시작하지 않는다. 대상이 많을 때
     한 회차가 종료 시각을 넘겨 상태 저장과 연결 실행 예산을 먹는 것을 막는다.
+    maxerve는 모든 입차일이 한 그룹이라 입차일마다 본다.
 
     `on_notified`는 알림 전송에 성공한 직후 호출한다. 상태 저장을 이 함수가 끝날
     때까지 미루면, 뒤 그룹 조회가 길어지는 동안 작업이 취소돼 기록이 사라진다.
@@ -164,22 +165,26 @@ def check_once(
     checked = failed = notified = skipped = 0
 
     for index, request in enumerate(requests):
-        if should_continue is not None and not should_continue():
-            skipped = sum(len(r.slots) for r in requests[index:])
+        observed = 0
+        if should_continue is None or should_continue():
+            for observation in _observe(clients, request, now, should_continue):
+                observed += 1
+                checked += 1
+                slot_failed, sent = _apply_target(
+                    state,
+                    observation,
+                    config=config,
+                    notifier=notifier,
+                    now=now,
+                    on_notified=on_notified,
+                )
+                failed += int(slot_failed)
+                notified += int(sent)
+        # 관찰은 대상마다 하나다. 모자라면 묶음 시작 전이나 묶음 중간에 종료 시각이 됐다.
+        if observed < len(request.slots):
+            skipped = sum(len(r.slots) for r in requests[index:]) - observed
             logger.error("종료 시각이 임박해 남은 회차 %d건을 시작하지 않는다", skipped)
             break
-        for observation in _observe(clients, request, now):
-            checked += 1
-            slot_failed, sent = _apply_target(
-                state,
-                observation,
-                config=config,
-                notifier=notifier,
-                now=now,
-                on_notified=on_notified,
-            )
-            failed += int(slot_failed)
-            notified += int(sent)
 
     if slots_active and should_send_heartbeat(state.heartbeat_last_sent, now):
         # 이번 회차에서 조회한 것이 전부 실패했으면 '정상 작동 중'이라고 말하지 않는다.
@@ -199,11 +204,16 @@ def check_once(
     )
 
 
-def _observe(clients: Clients, request: FetchRequest, now: datetime) -> list[Observation]:
+def _observe(
+    clients: Clients,
+    request: FetchRequest,
+    now: datetime,
+    should_continue: Callable[[], bool] | None,
+) -> Iterable[Observation]:
     if isinstance(request, ScheduleRequest):
         return _observe_schedule(clients.naver, request)
     if isinstance(request, ValetRequest):
-        return _observe_valet(clients.maxerve, request)
+        return _observe_valet(clients.maxerve, request, should_continue)
     return _observe_product(clients.yanolja, request, now)
 
 
@@ -281,17 +291,24 @@ def _observe_product(
     return observations
 
 
-def _observe_valet(client: MaxerveClient, request: ValetRequest) -> list[Observation]:
+def _observe_valet(
+    client: MaxerveClient,
+    request: ValetRequest,
+    should_continue: Callable[[], bool] | None,
+) -> Iterator[Observation]:
     """예약 페이지에서 정원을 한 번 읽고, 입차일마다 예약 건수를 한 번씩 조회한다.
 
     정원을 못 읽으면 모든 입차일이 실패다. 건수 조회 실패는 그 입차일만 실패다.
+
+    입차일마다 결과를 바로 내보낸다. 모두 모아서 돌려주면 뒤 입차일 조회가 재시도로
+    길어지는 동안 앞 입차일의 빈자리 알림이 기다린다. 입차일이 한 묶음이라 건수 조회
+    전마다 `should_continue`를 본다. 멈추면 남은 대상은 내보내지 않는다.
     """
     rule, page_error = _fetch(
         client.fetch_capacity_rule, slots=request.slots, request_label="maxerve:reserve"
     )
     # 같은 입차일을 감시하는 모니터가 여럿이어도 건수 조회는 한 번만 한다.
     counts: dict[date, tuple[int | None, str | None]] = {}
-    observations: list[Observation] = []
     for monitor, entry_date in request.slots:
         label = entry_date.isoformat()
         remaining: int | None = None
@@ -299,6 +316,8 @@ def _observe_valet(client: MaxerveClient, request: ValetRequest) -> list[Observa
         details: tuple[str, ...] = ()
         if rule is not None:
             if entry_date not in counts:
+                if should_continue is not None and not should_continue():
+                    return
                 counts[entry_date] = _fetch(
                     partial(client.fetch_booked_count, entry_date),
                     slots=[slot for slot in request.slots if slot[1] == entry_date],
@@ -310,19 +329,16 @@ def _observe_valet(client: MaxerveClient, request: ValetRequest) -> list[Observa
                 # 정원이 줄어 건수가 정원을 넘을 수 있다. 음수 잔여는 매진이다.
                 remaining = max(capacity - booked, 0)
                 details = (f"예약 현황: {booked}/{capacity}",)
-        observations.append(
-            Observation(
-                monitor=monitor,
-                key=valet_key(monitor.id, entry_date),
-                log_label=label,
-                notify_label=f"{label} 일반 주차대행",
-                remaining=remaining,
-                failure=failure,
-                show_remaining=True,
-                details=details,
-            )
+        yield Observation(
+            monitor=monitor,
+            key=valet_key(monitor.id, entry_date),
+            log_label=label,
+            notify_label=f"{label} 일반 주차대행",
+            remaining=remaining,
+            failure=failure,
+            show_remaining=True,
+            details=details,
         )
-    return observations
 
 
 def _fetch[T](

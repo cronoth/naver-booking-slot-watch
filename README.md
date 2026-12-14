@@ -127,7 +127,7 @@ uv run booking-slot-watch --help
 - 야놀자 모니터에는 `targets`를, 네이버·maxerve 모니터에는 `variants`를 쓸 수 없다. 야놀자 모니터의 `notify_when_remaining_at_least`는 `1`만 허용한다(판매 상태만 보므로 잔여는 0 또는 1이다).
 - maxerve 입차 시각은 하나만 쓴다. 입차 당일도 입차 시각 전까지 감시하고(사이트가 당일 예약을 받는다), 입차 시각이 되면 빠진다. 입차 건마다 모니터를 하나씩 둔다.
 - 중단은 `"enabled": false` 또는 `expires_at`을 과거로 두면 된다.
-- 같은 URL·같은 날짜의 여러 시간은 GraphQL 호출 한 번으로, 같은 야놀자 상품의 여러 옵션은 페이지 조회 한 번으로 묶인다. maxerve는 예약 페이지를 한 번 읽고, 같은 입차일은 여러 모니터가 감시해도 건수를 한 번만 조회한다.
+- 같은 URL·같은 날짜의 여러 시간은 GraphQL 호출 한 번으로, 같은 야놀자 상품의 여러 옵션은 페이지 조회 한 번으로 묶인다. maxerve는 예약 페이지를 한 번 읽고, 같은 입차일은 여러 모니터가 감시해도 건수를 한 번만 조회한다. 입차일마다 건수를 받는 즉시 판정·알림하므로, 뒤 입차일 조회가 늦어져도 앞 입차일 알림은 기다리지 않는다.
 
 형식 예시는 [`monitors.example.json`](monitors.example.json), 전체 필드 정의는 [`docs/CONFIG_AND_STATE.md`](docs/CONFIG_AND_STATE.md)에 있다.
 
