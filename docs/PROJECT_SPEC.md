@@ -284,15 +284,15 @@ Heartbeat 토픽이 별도로 설정되지 않으면 일반 토픽을 사용한�
 권장 기본값:
 
 ```text
-기본 간격: 70초
+기본 간격: 50초
 지터: 0~20초
-실제 간격: 70~90초
+실제 간격: 50~70초 (평균 1분)
 ```
 
 환경변수:
 
 ```text
-CHECK_INTERVAL_SEC=70
+CHECK_INTERVAL_SEC=50
 CHECK_JITTER_SEC=20
 LOOP_MINUTES=330
 ```

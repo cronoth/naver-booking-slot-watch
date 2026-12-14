@@ -53,7 +53,8 @@ KST = ZoneInfo("Asia/Seoul")
 #: 이 시각(KST) 이후 그날 첫 루프에서 Heartbeat를 보낸다.
 HEARTBEAT_AFTER_HOUR = 7
 
-DEFAULT_INTERVAL_SEC = 70.0
+#: 지터와 합쳐 50~70초, 평균 1분.
+DEFAULT_INTERVAL_SEC = 50.0
 DEFAULT_JITTER_SEC = 20.0
 #: 루프 길이(분) = 5시간 30분. 워크플로는 이 값을 다시 적지 않는다.
 DEFAULT_LOOP_MINUTES = 330.0
@@ -67,7 +68,7 @@ MIN_INTERVAL_SEC = 30.0
 SLEEP_STEP_SEC = 1.0
 #: 모든 회차가 이만큼 연속으로 실패하면 감시가 멈춘 것으로 보고 알린다.
 #:
-#: 조회 간격이 70~90초이므로 5회는 약 6~8분이다. 일시적 오류는 넘기고 지속되는
+#: 조회 간격이 50~70초이므로 5회는 약 4~6분이다. 일시적 오류는 넘기고 지속되는
 #: 장애만 잡는 값이다. 알림은 임계값에 도달한 회차에만 한 번 보낸다.
 OUTAGE_ALERT_ITERATIONS = 5
 
