@@ -10,6 +10,7 @@ import pytest
 import responses
 
 from booking_slot_watch.config import ConfigError, load_config
+from booking_slot_watch.maxerve import MaxerveClient
 from booking_slot_watch.models import Config
 from booking_slot_watch.monitor import (
     DEFAULT_INTERVAL_SEC,
@@ -83,8 +84,12 @@ class ScriptedClient:
 
 
 def make_clients(naver: Any) -> Clients:
-    """네이버 대역을 끼운 클라이언트 묶음. 야놀자 쪽은 요청이 없으므로 실물이어도 된다."""
-    return Clients(naver=naver, yanolja=YanoljaClient(sleep=lambda _: None))
+    """네이버 대역을 끼운 클라이언트 묶음. 야놀자·maxerve 쪽은 요청이 없으므로 실물이어도 된다."""
+    return Clients(
+        naver=naver,
+        yanolja=YanoljaClient(sleep=lambda _: None),
+        maxerve=MaxerveClient(sleep=lambda _: None),
+    )
 
 
 def payload(remaining: int) -> dict[str, Any]:

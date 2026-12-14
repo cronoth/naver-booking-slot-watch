@@ -17,10 +17,13 @@ from .models import (
     BookingIdentifiers,
     Config,
     FetchRequest,
+    MaxerveValet,
     MonitorConfig,
     ScheduleRequest,
     SlotRequest,
     SlotTarget,
+    ValetRequest,
+    ValetSlotRequest,
     VariantRequest,
     VariantSlotRequest,
     YanoljaProduct,
@@ -32,6 +35,8 @@ DEFAULT_ERROR_ALERT_THRESHOLD = 3
 
 _BOOKING_PATH = re.compile(r"^/booking/(\d+)/bizes/(\d+)/items/(\d+)/?$")
 _YANOLJA_LEISURE_PATH = re.compile(r"^/leisure/(\d+)/?$")
+_MAXERVE_HOSTS = frozenset({"maxerve-mparking.com", "www.maxerve-mparking.com"})
+_MAXERVE_RESERVE_PATH = re.compile(r"^/reserve/?$")
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIME_PATTERN = re.compile(r"^\d{2}:\d{2}$")
 
@@ -69,7 +74,7 @@ class ConfigError(Exception):
     """설정이 유효하지 않다. 이 예외는 실행을 시작하기 전에 종료시킨다."""
 
 
-def parse_monitor_url(url: str) -> BookingIdentifiers | YanoljaProduct:
+def parse_monitor_url(url: str) -> BookingIdentifiers | YanoljaProduct | MaxerveValet:
     """URL 호스트로 제공자를 가르고 상품 식별자를 추출한다. provider 필드는 따로 두지 않는다."""
     _reject_non_ascii(url)
     host = urlparse(url).hostname or ""
@@ -78,9 +83,13 @@ def parse_monitor_url(url: str) -> BookingIdentifiers | YanoljaProduct:
         if match is None:
             raise ConfigError(f"/leisure/{{productId}} 경로가 아니다: {url!r}")
         return YanoljaProduct(product_id=int(match.group(1)))
+    if host in _MAXERVE_HOSTS:
+        if _MAXERVE_RESERVE_PATH.match(urlparse(url).path) is None:
+            raise ConfigError(f"maxerve 예약 페이지(/reserve/) 경로가 아니다: {url!r}")
+        return MaxerveValet()
     if host == "booking.naver.com" or host.endswith(".booking.naver.com"):
         return parse_booking_url(url)
-    raise ConfigError(f"네이버 예약 URL도 야놀자 레저 URL도 아니다: {url!r}")
+    raise ConfigError(f"네이버 예약·야놀자 레저·maxerve 예약 URL이 아니다: {url!r}")
 
 
 def _reject_non_ascii(url: str) -> None:
@@ -154,6 +163,7 @@ def active_monitors(config: Config, now: datetime) -> tuple[MonitorConfig, ...]:
             if monitor.variants:
                 active.append(monitor)
             continue
+        # 네이버 회차 시각과 maxerve 입차 시각은 같게 다룬다. 그 시각이 되면 빠진다.
         targets = tuple(
             remaining
             for target in monitor.targets
@@ -188,16 +198,21 @@ def group_requests(monitors: Iterable[MonitorConfig]) -> tuple[FetchRequest, ...
     """조회 한 번 단위로 묶는다.
 
     네이버는 상품 + 날짜가 같은 회차를 GraphQL 호출 하나로, 야놀자는 같은 상품의
-    옵션들을 페이지 조회 하나로 묶는다. 네이버 묶음이 앞에 온다.
+    옵션들을 페이지 조회 하나로, maxerve는 모든 입차일을 한 묶음으로 처리한다.
+    네이버 → 야놀자 → maxerve 순서다.
     """
     schedules: dict[tuple[BookingIdentifiers, date], list[SlotRequest]] = {}
     products: dict[YanoljaProduct, list[VariantSlotRequest]] = {}
+    valet_slots: list[ValetSlotRequest] = []
     for monitor in monitors:
         identifiers = monitor.identifiers
         if isinstance(identifiers, YanoljaProduct):
             if monitor.variants:
                 slots = products.setdefault(identifiers, [])
                 slots.extend((monitor, variant_id) for variant_id in monitor.variants)
+            continue
+        if isinstance(identifiers, MaxerveValet):
+            valet_slots.extend((monitor, target.date) for target in monitor.targets)
             continue
         for target in monitor.targets:
             schedule_slots = schedules.setdefault((identifiers, target.date), [])
@@ -209,11 +224,14 @@ def group_requests(monitors: Iterable[MonitorConfig]) -> tuple[FetchRequest, ...
     variant_requests: tuple[FetchRequest, ...] = tuple(
         VariantRequest(product=product, slots=tuple(slots)) for product, slots in products.items()
     )
-    return schedule_requests + variant_requests
+    valet_requests: tuple[FetchRequest, ...] = (
+        (ValetRequest(slots=tuple(valet_slots)),) if valet_slots else ()
+    )
+    return schedule_requests + variant_requests + valet_requests
 
 
 def target_count(monitor: MonitorConfig) -> int:
-    """감시 대상 수. 네이버는 시간 회차 수, 야놀자는 옵션 수다."""
+    """감시 대상 수. 네이버는 시간 회차 수, 야놀자는 옵션 수, maxerve는 입차일 수다."""
     return sum(len(target.times) for target in monitor.targets) + len(monitor.variants)
 
 
@@ -263,7 +281,13 @@ def _build_monitor(
     expires_at = _parse_expires_at(entry.get("expires_at"))
     targets: tuple[SlotTarget, ...] = ()
     variants: tuple[int, ...] = ()
-    if isinstance(identifiers, YanoljaProduct):
+    if isinstance(identifiers, MaxerveValet):
+        if "variants" in entry:
+            raise ConfigError("maxerve 모니터에는 variants를 쓸 수 없다(targets를 쓴다)")
+        targets = _parse_targets(entry.get("targets"), valet=True)
+        if enabled and not targets:
+            raise ConfigError("활성 maxerve 모니터에는 최소 하나의 입차일(targets)이 필요하다")
+    elif isinstance(identifiers, YanoljaProduct):
         if "targets" in entry:
             raise ConfigError("야놀자 모니터에는 targets를 쓸 수 없다(variants를 쓴다)")
         variants = _parse_variants(entry.get("variants"))
@@ -318,7 +342,12 @@ def _parse_variants(raw: Any) -> tuple[int, ...]:
     return tuple(variants)
 
 
-def _parse_targets(raw: Any) -> tuple[SlotTarget, ...]:
+def _parse_targets(raw: Any, *, valet: bool = False) -> tuple[SlotTarget, ...]:
+    """대상 날짜와 시각. 네이버·maxerve가 같은 모양(`date`·`times`)을 쓴다.
+
+    시각은 예약할 대상(네이버 회차, maxerve 입차 시각)이라 생략할 수 없다.
+    maxerve 입차 시각은 하나다.
+    """
     if not isinstance(raw, list):
         raise ConfigError(f"targets는 배열이어야 한다: {raw!r}")
     targets: list[SlotTarget] = []
@@ -331,9 +360,12 @@ def _parse_targets(raw: Any) -> tuple[SlotTarget, ...]:
         if target_date in seen_dates:
             raise ConfigError(f"date 중복: {target_date.isoformat()}")
         seen_dates.add(target_date)
-        targets.append(
-            SlotTarget(date=target_date, times=_parse_times(item.get("times"), target_date))
-        )
+        times = _parse_times(item.get("times"), target_date)
+        if valet and len(times) != 1:
+            raise ConfigError(
+                f"{target_date.isoformat()}: maxerve 입차 시각은 하나만 쓴다: {item['times']!r}"
+            )
+        targets.append(SlotTarget(date=target_date, times=times))
     return tuple(targets)
 
 
