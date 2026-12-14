@@ -1002,6 +1002,51 @@ def test_valet_count_failure_for_one_date_keeps_the_other(tmp_path: Path) -> Non
 
 
 @responses.activate
+def test_valet_notifies_a_date_before_counting_the_next_one(tmp_path: Path) -> None:
+    """뒤 입차일 건수 조회가 재시도로 길어져도 앞 입차일의 빈자리 알림은 기다리지 않는다."""
+    add_reserve_page()
+    add_count("699", day="2026-12-24")
+    add_count("700", day="2026-12-31")
+    responses.add(responses.POST, NTFY_URL, json={})
+    entry = valet_entry(**entry_dates("2026-12-24", "2026-12-31"))
+
+    run(write_config(tmp_path, [entry]), State())
+
+    order = [
+        "ntfy" if call.request.url.startswith(DEFAULT_SERVER_URL) else call.request.url
+        for call in responses.calls
+    ]
+    assert order == [RESERVE_URL, COUNT_URL, "ntfy", COUNT_URL]
+
+
+@responses.activate
+def test_valet_checks_the_deadline_before_each_date(tmp_path: Path) -> None:
+    """입차일이 한 묶음이라도 건수 조회 전마다 종료 시각을 본다.
+
+    남은 입차일은 상태를 만들지 않는다.
+    """
+    add_reserve_page()
+    add_count("700", day="2026-12-24")
+    entry = valet_entry(**entry_dates("2026-12-24", "2026-12-31"))
+    state = State()
+
+    clients = make_clients()
+    notifier = Notifier(NtfyConfig(topic=TOPIC))
+    try:
+        outcome = check_once(
+            write_config(tmp_path, [entry]), state, clients=clients, notifier=notifier,
+            now=NOW, should_continue=lambda: len(count_calls()) < 1,
+        )
+    finally:
+        clients.close()
+        notifier.close()
+
+    assert len(count_calls()) == 1, "두 번째 입차일은 요청조차 하지 않아야 한다"
+    assert (outcome.slots_checked, outcome.slots_skipped) == (1, 1)
+    assert valet_key("icn-valet", date_type(2026, 12, 31)) not in state.slots
+
+
+@responses.activate
 def test_valet_overbooked_date_is_sold_out_not_negative(tmp_path: Path) -> None:
     add_reserve_page()
     add_count("701")
