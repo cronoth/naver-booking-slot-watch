@@ -197,7 +197,7 @@ def test_jitter_is_added_on_top_of_the_interval(draw: float, expected: float) ->
 
 def test_documented_defaults() -> None:
     """워크플로가 값을 다시 적지 않으므로 코드 기본값이 유일한 출처다."""
-    assert (DEFAULT_INTERVAL_SEC, DEFAULT_JITTER_SEC, DEFAULT_LOOP_MINUTES) == (70.0, 20.0, 330.0)
+    assert (DEFAULT_INTERVAL_SEC, DEFAULT_JITTER_SEC, DEFAULT_LOOP_MINUTES) == (50.0, 20.0, 330.0)
 
 
 def test_default_loop_length_fits_the_workflow_timeout() -> None:
@@ -210,7 +210,7 @@ def test_default_loop_length_fits_the_workflow_timeout() -> None:
 
 
 def test_loop_settings_defaults() -> None:
-    assert loop_settings_from_env({}) == LoopSettings(70.0, 20.0, 330.0)
+    assert loop_settings_from_env({}) == LoopSettings(50.0, 20.0, 330.0)
 
 
 def test_loop_settings_are_read_from_env() -> None:
