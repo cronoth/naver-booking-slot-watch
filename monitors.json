@@ -19,6 +19,30 @@
         }
       ],
       "expires_at": "2026-11-22T14:00:00+09:00"
+    },
+    {
+      "id": "icn-t1-valet-20261224",
+      "name": "인천공항 T1 발렛 (12/24 입차)",
+      "enabled": true,
+      "url": "https://maxerve-mparking.com/reserve/",
+      "targets": [
+        {
+          "date": "2026-12-24",
+          "times": ["17:00"]
+        }
+      ]
+    },
+    {
+      "id": "icn-t1-valet-20261231",
+      "name": "인천공항 T1 발렛 (12/31 입차)",
+      "enabled": true,
+      "url": "https://maxerve-mparking.com/reserve/",
+      "targets": [
+        {
+          "date": "2026-12-31",
+          "times": ["10:00"]
+        }
+      ]
     }
   ]
 }
