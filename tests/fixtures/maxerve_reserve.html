@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8" />
+    <title>maxerve reserve (trimmed)</title>
+</head>
+<body>
+    <!-- 2026-12-14 https://maxerve-mparking.com/reserve/ 페이지에서 정원 판정 함수(fnc_valet_sel)만 원문 그대로 남겼다. -->
+    <script type="text/javascript">
+        // radio - 팝업
+        function fnc_valet_sel(val) {
+            var post_use_date = $("#use_date").val();
+
+            if (post_use_date === "") {
+                alert("출국일자를 넣어주세요.");
+                $("input:radio[name='valet_type']").prop('checked', false);
+                return;
+            } else {
+                var cnt = 700;
+                if (post_use_date >= "2027-01-01" && post_use_date <= "2027-02-28") {
+                    cnt = 300;
+                }
+
+                $.ajax({
+                    type: "POST",
+                    url: "./usedate_check.aspx",
+                    data: {
+                        u_date: post_use_date,
+                        v_type: val
+                    },
+                    success: function (data) {
+                        var popups = document.querySelectorAll(".inner");
+                        var isOverLimit = false;
+                        var countVal = parseInt(data, 10) || 0;
+
+                        if (val === "D") {
+                            if (countVal >= cnt) {
+                                isOverLimit = true;
+                            }
+                        } else {
+                            if (countVal >= 3) {
+                                isOverLimit = true;
+                            }
+                        }
+
+                        if (isOverLimit) {
+                            var selectedRadio = document.querySelector('input[name="valet_type"]:checked');
+                            var valetType = selectedRadio ? selectedRadio.dataset.valetType : null;
+
+                            if (selectedRadio) {
+                                selectedRadio.disabled = true;
+                                selectedRadio.checked = false;
+                            }
+                            popups.forEach(function (p) { p.style.display = 'none'; });
+                            if (valetType) {
+                                document.querySelector('.' + valetType).style.display = 'block';
+                            }
+                            document.querySelector('.reservation-popup-layer').style.display = 'block';
+                        }
+                    },
+                    error: function (request, status) {
+                        alert('Error:' + status);
+                    }
+                });
+            }
+        }
+    </script>
+</body>
+</html>
