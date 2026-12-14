@@ -822,6 +822,34 @@ def test_variant_past_its_recorded_sale_end_is_not_fetched(tmp_path: Path) -> No
 
 
 @responses.activate
+def test_sale_end_recorded_for_another_product_does_not_end_the_variant(tmp_path: Path) -> None:
+    """같은 id로 URL만 바꾸면 상태 키가 같아도 지난 상품의 끝이다. 그 끝으로 거르면 조회를
+    하지 않아 상태 초기화에도 닿지 못하고 감시가 조용히 꺼진다.
+    """
+    add_page(yanolja_page())
+    entry = yanolja_entry()
+    del entry["expires_at"]
+    other_product = SlotState(
+        status="sold_out",
+        remaining=0,
+        last_checked_at=NOW,
+        last_changed_at=NOW,
+        last_notified_remaining=None,
+        consecutive_errors=0,
+        last_error=None,
+        fingerprint="yanolja/1",
+        sale_end_date=date_type(2026, 7, 27),
+    )
+    state = State(slots={variant_key("vivaldi", PREMIUM_V300): other_product})
+
+    outcome = run(write_config(tmp_path, [entry]), state)
+
+    assert outcome.slots_active == 1
+    slot = state.slots[variant_key("vivaldi", PREMIUM_V300)]
+    assert (slot.fingerprint, slot.sale_end_date) == ("yanolja/10374449", date_type(2026, 11, 8))
+
+
+@responses.activate
 def test_one_failing_provider_does_not_stop_the_other(tmp_path: Path) -> None:
     responses.add(responses.POST, GRAPHQL_URL, json={}, status=500)
     add_page(yanolja_page({PREMIUM_V300: "IN_SALE"}))

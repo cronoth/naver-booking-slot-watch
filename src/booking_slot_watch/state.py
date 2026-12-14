@@ -84,15 +84,6 @@ def valet_key(monitor_id: str, target_date: date) -> str:
     return f"{monitor_id}:valet:{target_date.isoformat()}"
 
 
-def sale_end_dates(state: State) -> dict[str, date]:
-    """조회로 알아낸 판매 종료일. 상태 키 → 날짜. 아직 모르는 대상은 빠진다."""
-    return {
-        key: slot.sale_end_date
-        for key, slot in state.slots.items()
-        if slot.sale_end_date is not None
-    }
-
-
 def record_success(
     previous: SlotState | None, *, remaining: int, threshold: int, checked_at: datetime
 ) -> SlotState:

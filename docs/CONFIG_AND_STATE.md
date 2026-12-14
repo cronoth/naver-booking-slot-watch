@@ -207,7 +207,7 @@ state/availability.json
 
 `error_alert_sent`는 조회 실패 알림을 실제로 보냈는지다. 임계값에 도달한 순간에만 보내면 그때 ntfy가 실패하면 다음 조회는 이미 임계값을 넘어서서 다시 보내지 않는다. 그래서 `연속 오류 >= 임계값 && !error_alert_sent`이면 계속 시도하고, 전송에 성공한 뒤에만 표시를 남긴다. 정상 조회가 한 번이라도 있으면 `consecutive_errors`와 함께 풀린다.
 
-`fingerprint`는 네이버가 `businessTypeId/businessId/bizItemId`, 야놀자가 `yanolja/{productId}`, maxerve가 `maxerve/reserve`다. 상태 키에는 상품 식별자가 없어서, 같은 `monitor.id`로 URL만 다른 상품으로 바꾸면 이전 상품의 알림 기록이 새 상품에 적용된다. 지문이 현재 설정과 다르면 그 회차 상태를 초기화한다. `null`은 지문을 남기기 전의 상태 파일이며 일치로 취급한다(배포 직후 중복 알림 방지).
+`fingerprint`는 네이버가 `businessTypeId/businessId/bizItemId`, 야놀자가 `yanolja/{productId}`, maxerve가 `maxerve/reserve`다. 상태 키에는 상품 식별자가 없어서, 같은 `monitor.id`로 URL만 다른 상품으로 바꾸면 이전 상품의 알림 기록이 새 상품에 적용된다. 지문이 현재 설정과 다르면 그 회차 상태를 초기화한다. 야놀자 판매 종료일(`sale_end_date`)도 지문이 다르면 활성 판단에 쓰지 않는다. 쓰면 지난 상품의 끝으로 옵션이 걸러져 조회조차 하지 않으므로, 초기화에도 닿지 못하고 감시가 조용히 꺼진다. `null`은 지문을 남기기 전의 상태 파일이며 일치로 취급한다(배포 직후 중복 알림 방지).
 
 야놀자 옵션의 상태 키는 `{monitor_id}:variant:{variantId}`다(예: `vivaldi-premium-2627:variant:15375322`). 날짜 자리가 `variant`라 네이버 회차 키와 겹치지 않는다. `remaining`은 판매 상태를 숫자로 옮긴 값이라 `1`(`IN_SALE`) 또는 `0`(그 외)만 나온다. 페이지의 수량 필드는 구매 수량 상한이지 재고가 아니므로 저장하지 않는다.
 

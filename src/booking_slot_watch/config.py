@@ -28,7 +28,7 @@ from .models import (
     VariantSlotRequest,
     YanoljaProduct,
 )
-from .state import variant_key
+from .state import State, variant_key
 
 CONFIG_VERSION = 1
 DEFAULT_THRESHOLD = 1
@@ -160,7 +160,7 @@ def active_monitors(
     """지금 조회할 가치가 있는 모니터만, 끝난 대상을 걷어낸 상태로 돌려준다.
 
     `sale_ends`는 조회로 알아낸 야놀자 옵션별 판매 종료일이다(상태 키 → 날짜,
-    `state.sale_end_dates`). 생략하면 야놀자 감시가 끝나지 않으므로 필수다.
+    `known_sale_ends`). 생략하면 야놀자 감시가 끝나지 않으므로 필수다.
     """
     now_kst = now.astimezone(KST)
     active: list[MonitorConfig] = []
@@ -191,6 +191,39 @@ def active_monitors(
             continue
         active.append(replace(monitor, targets=targets))
     return tuple(active)
+
+
+def fingerprint(identifiers: BookingIdentifiers | YanoljaProduct | MaxerveValet) -> str:
+    """상태가 어느 상품에서 나왔는지 알아보는 지문."""
+    if isinstance(identifiers, YanoljaProduct):
+        return f"yanolja/{identifiers.product_id}"
+    if isinstance(identifiers, MaxerveValet):
+        return "maxerve/reserve"
+    return (
+        f"{identifiers.business_type_id}/{identifiers.business_id}/{identifiers.biz_item_id}"
+    )
+
+
+def known_sale_ends(config: Config, state: State) -> dict[str, date]:
+    """상태 파일에 남은 야놀자 옵션별 판매 종료일. 상태 키 → 날짜. 모르는 옵션은 빠진다.
+
+    다른 상품에서 나온 기록은 쓰지 않는다. 같은 id로 URL만 바꾸면 상태 키가 같아도 지난
+    상품의 끝이다. 그 끝으로 거르면 조회를 하지 않아 상태 초기화에도 닿지 못하고 감시가
+    조용히 꺼진다. 지문이 없는(지문을 남기기 전) 기록은 조회 때처럼 일치로 본다.
+    """
+    ends: dict[str, date] = {}
+    for monitor in config.monitors:
+        if not isinstance(monitor.identifiers, YanoljaProduct):
+            continue
+        product = fingerprint(monitor.identifiers)
+        for variant_id in monitor.variants:
+            key = variant_key(monitor.id, variant_id)
+            slot = state.slots.get(key)
+            if slot is None or slot.sale_end_date is None:
+                continue
+            if slot.fingerprint in (None, product):
+                ends[key] = slot.sale_end_date
+    return ends
 
 
 def sale_ended(end: date, now: datetime) -> bool:

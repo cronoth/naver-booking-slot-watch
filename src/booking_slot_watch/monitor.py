@@ -13,19 +13,23 @@ from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .config import ConfigError, active_monitors, group_requests, sale_ended
+from .config import (
+    ConfigError,
+    active_monitors,
+    fingerprint,
+    group_requests,
+    known_sale_ends,
+    sale_ended,
+)
 from .http_client import FetchError
 from .maxerve import MaxerveClient
 from .models import (
-    BookingIdentifiers,
     Config,
     FetchRequest,
-    MaxerveValet,
     MonitorConfig,
     ScheduleRequest,
     ValetRequest,
     VariantRequest,
-    YanoljaProduct,
 )
 from .naver import HourlySchedule, NaverBookingClient
 from .notifier import Notifier
@@ -38,7 +42,6 @@ from .state import (
     mark_error_alert_sent,
     mark_notified,
     mark_send_failed,
-    sale_end_dates,
     save_state,
     slot_key,
     valet_key,
@@ -158,7 +161,7 @@ def check_once(
     `on_notified`는 알림 전송에 성공한 직후 호출한다. 상태 저장을 이 함수가 끝날
     때까지 미루면, 뒤 그룹 조회가 길어지는 동안 작업이 취소돼 기록이 사라진다.
     """
-    monitors = active_monitors(config, now, sale_ends=sale_end_dates(state))
+    monitors = active_monitors(config, now, sale_ends=known_sale_ends(config, state))
     requests = group_requests(monitors)
     slots_active = sum(len(request.slots) for request in requests)
 
@@ -371,9 +374,9 @@ def _apply_target(
     """한 대상을 판정하고 필요하면 알린다. `(조회 실패 여부, 전송 성공 여부)`."""
     monitor = observation.monitor
     key = observation.key
-    fingerprint = _fingerprint(monitor.identifiers)
+    product = fingerprint(monitor.identifiers)
     previous = state.slots.get(key)
-    if previous is not None and previous.fingerprint not in (None, fingerprint):
+    if previous is not None and previous.fingerprint not in (None, product):
         # 같은 id로 URL만 바꾼 경우다. 이전 상품의 알림 기록을 새 상품에 쓰면
         # 새 상품이 처음부터 예약 가능해도 알림이 누락된다.
         logger.warning("monitor=%s 상품이 바뀌었다 - 대상 상태를 초기화한다", monitor.id)
@@ -383,7 +386,7 @@ def _apply_target(
         # 조회 실패면 `sale_end_date`가 없다. 그때는 이전에 알아낸 값을 그대로 둔다.
         if observation.sale_end_date is not None:
             slot = replace(slot, sale_end_date=observation.sale_end_date)
-        state.slots[key] = replace(slot, fingerprint=fingerprint)
+        state.slots[key] = replace(slot, fingerprint=product)
 
     if observation.remaining is None:
         failure = observation.failure
@@ -461,17 +464,6 @@ def _apply_target(
         "true" if sent else "false",
     )
     return False, sent
-
-
-def _fingerprint(identifiers: BookingIdentifiers | YanoljaProduct | MaxerveValet) -> str:
-    """상태가 어느 상품에서 나왔는지 알아보는 지문."""
-    if isinstance(identifiers, YanoljaProduct):
-        return f"yanolja/{identifiers.product_id}"
-    if isinstance(identifiers, MaxerveValet):
-        return "maxerve/reserve"
-    return (
-        f"{identifiers.business_type_id}/{identifiers.business_id}/{identifiers.biz_item_id}"
-    )
 
 
 def _missing_reason(schedule: HourlySchedule | None) -> str:
