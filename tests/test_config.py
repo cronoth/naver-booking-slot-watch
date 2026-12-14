@@ -10,6 +10,7 @@ from booking_slot_watch.config import (
     ConfigError,
     active_monitors,
     group_requests,
+    known_sale_ends,
     load_config,
     parse_booking_url,
     parse_monitor_url,
@@ -26,7 +27,7 @@ from booking_slot_watch.models import (
     VariantRequest,
     YanoljaProduct,
 )
-from booking_slot_watch.state import variant_key
+from booking_slot_watch.state import SlotState, State, variant_key
 
 KST = ZoneInfo("Asia/Seoul")
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -926,6 +927,47 @@ def test_earlier_expires_at_still_cuts_a_yanolja_monitor(tmp_path: Path) -> None
     )
     now = datetime(2026, 11, 1, 12, 1, tzinfo=KST)
     assert active_monitors(config, now, sale_ends=KNOWN_END) == ()
+
+
+def recorded(end: date | None, fingerprint: str | None = "yanolja/10374449") -> SlotState:
+    """조회가 남긴 야놀자 옵션 상태."""
+    return SlotState(
+        status="sold_out",
+        remaining=0,
+        last_checked_at=None,
+        last_changed_at=None,
+        last_notified_remaining=None,
+        consecutive_errors=0,
+        last_error=None,
+        fingerprint=fingerprint,
+        sale_end_date=end,
+    )
+
+
+def test_known_sale_ends_lists_only_recorded_ends(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, monitors=[yanolja_without_expiry()]))
+    state = State(
+        slots={
+            variant_key("vivaldi-premium", 15375322): recorded(date(2026, 11, 8)),
+            variant_key("vivaldi-premium", 15375323): recorded(None),
+        }
+    )
+    assert known_sale_ends(config, state) == KNOWN_END
+
+
+@pytest.mark.parametrize(
+    ("fingerprint", "known"),
+    [("yanolja/10374449", True), (None, True), ("yanolja/1", False)],
+    ids=["same-product", "no-fingerprint", "other-product"],
+)
+def test_known_sale_ends_ignores_an_end_recorded_for_another_product(
+    tmp_path: Path, fingerprint: str | None, known: bool
+) -> None:
+    """같은 id로 URL만 바꾸면 키가 같아도 지난 상품의 끝이다. 지문이 없는 기록은 일치로 본다."""
+    config = load_config(write_config(tmp_path, monitors=[yanolja_without_expiry()]))
+    key = variant_key("vivaldi-premium", 15375322)
+    state = State(slots={key: recorded(date(2026, 11, 8), fingerprint)})
+    assert (key in known_sale_ends(config, state)) is known
 
 
 # --- 요청 그룹화 ----------------------------------------------------------

@@ -14,14 +14,21 @@ from pathlib import Path
 from types import FrameType
 from zoneinfo import ZoneInfo
 
-from .config import ConfigError, active_monitors, load_config, parse_monitor_url, target_count
+from .config import (
+    ConfigError,
+    active_monitors,
+    known_sale_ends,
+    load_config,
+    parse_monitor_url,
+    target_count,
+)
 from .http_client import FetchError
 from .maxerve import MaxerveClient
 from .models import Config, MonitorConfig, YanoljaProduct
 from .monitor import Clients, check_once, loop_settings_from_env, run_loop
 from .naver import NaverBookingClient
 from .notifier import Notifier, NotifierConfigError, ntfy_config_from_env
-from .state import StateError, load_state, sale_end_dates, save_state
+from .state import StateError, load_state, save_state
 from .yanolja import YanoljaClient
 
 KST = ZoneInfo("Asia/Seoul")
@@ -254,7 +261,8 @@ def _install_stop_handlers() -> Callable[[], bool]:
 
 def _active(config: Config, state_path: Path) -> tuple[MonitorConfig, ...]:
     """야놀자 판매 종료일은 조회 때 상태 파일에 남는다. 네트워크 없이 그 값으로 판단한다."""
-    return active_monitors(config, _now(), sale_ends=sale_end_dates(load_state(state_path)))
+    sale_ends = known_sale_ends(config, load_state(state_path))
+    return active_monitors(config, _now(), sale_ends=sale_ends)
 
 
 def _count_slots(config: Config) -> int:

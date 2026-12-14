@@ -16,7 +16,6 @@ from booking_slot_watch.state import (
     load_state,
     record_error,
     record_success,
-    sale_end_dates,
     save_state,
     slot_key,
     valet_key,
@@ -224,12 +223,6 @@ def test_malformed_sale_end_date_is_a_fatal_error(tmp_path: Path, bad: Any) -> N
 
     with pytest.raises(StateError):
         load_state(path)
-
-
-def test_sale_end_dates_lists_only_known_ends() -> None:
-    known = replace(record_error(None, "timeout", T1), sale_end_date=date(2026, 11, 8))
-    state = State(slots={"v:variant:1": known, "v:variant:2": record_error(None, "timeout", T1)})
-    assert sale_end_dates(state) == {"v:variant:1": date(2026, 11, 8)}
 
 
 def test_error_keeps_a_known_sale_end_date() -> None:
