@@ -167,7 +167,7 @@ def active_monitors(
     for monitor in config.monitors:
         if not monitor.enabled:
             continue
-        if monitor.expires_at is not None and now > monitor.expires_at:
+        if monitor.expires_at is not None and now >= monitor.expires_at:
             continue
         if isinstance(monitor.identifiers, YanoljaProduct):
             # 판매 종료일에는 시각이 없어 그날 23:59에 빠진다. 첫 조회 전에는 아직
