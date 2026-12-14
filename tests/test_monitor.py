@@ -777,6 +777,28 @@ def test_yanolja_check_records_the_variant_sale_end_date(tmp_path: Path) -> None
 
 
 @responses.activate
+def test_variant_on_sale_past_its_sale_end_is_not_notified_on_the_first_check(
+    tmp_path: Path,
+) -> None:
+    """첫 조회 전에는 끝을 몰라 조회한다. 조회해 보니 이미 끝났으면 판매 중이라고 나와도
+    알리지 않는다. 네이버가 재고를 돌려줘도 이미 시작된 회차는 알리지 않는 것과 같다.
+    """
+    add_page(yanolja_page({PREMIUM_V300: "IN_SALE"}))
+    entry = yanolja_entry()
+    del entry["expires_at"]
+    now = datetime(2026, 11, 8, 23, 59, tzinfo=KST)
+    state = State(heartbeat_last_sent=now.date())
+
+    outcome = run(write_config(tmp_path, [entry]), state, now)
+
+    slot = state.slots[variant_key("vivaldi", PREMIUM_V300)]
+    assert (slot.status, slot.remaining) == ("sold_out", 0)
+    assert slot.sale_end_date == date_type(2026, 11, 8)
+    assert ntfy_calls() == []
+    assert outcome.notifications_sent == 0
+
+
+@responses.activate
 def test_variant_past_its_recorded_sale_end_is_not_fetched(tmp_path: Path) -> None:
     entry = yanolja_entry()
     del entry["expires_at"]

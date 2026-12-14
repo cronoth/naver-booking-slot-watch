@@ -176,7 +176,7 @@ def active_monitors(
                 variant_id
                 for variant_id in monitor.variants
                 if (end := sale_ends.get(variant_key(monitor.id, variant_id))) is None
-                or datetime.combine(end, END_OF_DAY, tzinfo=KST) > now_kst
+                or not sale_ended(end, now)
             )
             if variants:
                 active.append(replace(monitor, variants=variants))
@@ -191,6 +191,11 @@ def active_monitors(
             continue
         active.append(replace(monitor, targets=targets))
     return tuple(active)
+
+
+def sale_ended(end: date, now: datetime) -> bool:
+    """야놀자 판매 종료일은 시각이 없어 그날 23:59(KST)에 끝난다."""
+    return datetime.combine(end, END_OF_DAY, tzinfo=KST) <= now
 
 
 def _remaining_target(target: SlotTarget, now: datetime) -> SlotTarget | None:
