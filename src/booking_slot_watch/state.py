@@ -72,6 +72,11 @@ def variant_key(monitor_id: str, variant_id: int) -> str:
     return f"{monitor_id}:variant:{variant_id}"
 
 
+def valet_key(monitor_id: str, target_date: date) -> str:
+    """`{monitor_id}:valet:{YYYY-MM-DD}` 형식의 maxerve 입차일 상태 키. 회차 키와 겹치지 않는다."""
+    return f"{monitor_id}:valet:{target_date.isoformat()}"
+
+
 def record_success(
     previous: SlotState | None, *, remaining: int, threshold: int, checked_at: datetime
 ) -> SlotState:

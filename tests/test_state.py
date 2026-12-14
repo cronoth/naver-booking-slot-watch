@@ -18,6 +18,7 @@ from booking_slot_watch.state import (
     record_success,
     save_state,
     slot_key,
+    valet_key,
     variant_key,
 )
 
@@ -43,6 +44,11 @@ def test_variant_key_cannot_collide_with_a_slot_key() -> None:
     """야놀자 옵션 키는 날짜 자리가 `variant`라 네이버 회차 키와 겹치지 않는다."""
     assert variant_key("vivaldi", 15375322) == "vivaldi:variant:15375322"
     assert variant_key("vivaldi", 15375322) != slot_key("vivaldi", date(2026, 8, 29), time(14, 30))
+
+
+def test_valet_key_format() -> None:
+    """maxerve 입차일 키는 날짜 자리가 `valet`이라 네이버 회차 키와 겹치지 않는다."""
+    assert valet_key("icn", date(2026, 12, 24)) == "icn:valet:2026-12-24"
 
 
 def test_slot_key_matches_documented_format() -> None:

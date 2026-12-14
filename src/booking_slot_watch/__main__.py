@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .config import ConfigError, active_monitors, load_config, parse_monitor_url, target_count
 from .http_client import FetchError
+from .maxerve import MaxerveClient
 from .models import Config, YanoljaProduct
 from .monitor import Clients, check_once, loop_settings_from_env, run_loop
 from .naver import NaverBookingClient
@@ -50,7 +51,10 @@ logger = logging.getLogger("booking_slot_watch")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="booking-slot-watch",
-        description="네이버 예약 회차 잔여석·야놀자 레저 옵션 판매 상태 감시 및 ntfy 알림",
+        description=(
+            "네이버 예약 회차 잔여석·야놀자 레저 옵션 판매 상태·인천공항 T1 발렛 잔여석 감시 "
+            "및 ntfy 알림"
+        ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     created: dict[str, argparse.ArgumentParser] = {}
@@ -231,7 +235,7 @@ def _list_variants(url: str) -> int:
 
 
 def _clients() -> Clients:
-    return Clients(naver=NaverBookingClient(), yanolja=YanoljaClient())
+    return Clients(naver=NaverBookingClient(), yanolja=YanoljaClient(), maxerve=MaxerveClient())
 
 
 def _install_stop_handlers() -> Callable[[], bool]:

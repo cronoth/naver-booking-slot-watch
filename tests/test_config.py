@@ -17,8 +17,10 @@ from booking_slot_watch.config import (
 )
 from booking_slot_watch.models import (
     BookingIdentifiers,
+    MaxerveValet,
     ScheduleRequest,
     SlotTarget,
+    ValetRequest,
     VariantRequest,
     YanoljaProduct,
 )
@@ -31,6 +33,22 @@ VALID_URL = (
     "?area=ple&lang=ko&startDateTime=2026-08-29T00%3A00%3A00%2B09%3A00&tab=book&theme=place"
 )
 YANOLJA_URL = "https://leisure-web.yanolja.com/leisure/10374449"
+VALET_URL = "https://maxerve-mparking.com/reserve/"
+
+
+def valet_dict(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": "icn-valet",
+        "name": "인천공항 T1 발렛",
+        "enabled": True,
+        "url": VALET_URL,
+        "targets": [
+            {"date": "2026-12-24", "times": ["17:00"]},
+            {"date": "2026-12-31", "times": ["10:00"]},
+        ],
+    }
+    base.update(overrides)
+    return base
 
 
 def yanolja_dict(**overrides: Any) -> dict[str, Any]:
@@ -229,6 +247,193 @@ def test_target_count_sums_times_and_variants(tmp_path: Path) -> None:
     naver, yanolja = config.monitors
     assert target_count(naver) == 2
     assert target_count(yanolja) == 2
+
+
+# --- maxerve 발렛 모니터 설정 -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        VALET_URL,
+        "https://maxerve-mparking.com/reserve",
+        "https://www.maxerve-mparking.com/reserve/",
+    ],
+)
+def test_maxerve_reserve_url_parses_to_maxerve_valet(url: str) -> None:
+    assert parse_monitor_url(url) == MaxerveValet()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://maxerve-mparking.com/",
+        "https://maxerve-mparking.com/reserve/usedate_check.aspx",
+    ],
+)
+def test_rejects_maxerve_url_that_is_not_the_reserve_page(url: str) -> None:
+    with pytest.raises(ConfigError):
+        parse_monitor_url(url)
+
+
+def test_loads_maxerve_monitor_with_entry_date_and_time(tmp_path: Path) -> None:
+    (monitor,) = load_config(write_config(tmp_path, monitors=[valet_dict()])).monitors
+    assert monitor.provider == "maxerve"
+    assert monitor.identifiers == MaxerveValet()
+    assert monitor.targets == (
+        SlotTarget(date=date(2026, 12, 24), times=(time(17, 0),)),
+        SlotTarget(date=date(2026, 12, 31), times=(time(10, 0),)),
+    )
+    assert monitor.variants == ()
+
+
+def test_maxerve_monitor_does_not_need_expires_at(tmp_path: Path) -> None:
+    """입차 시각이 대상마다 끝을 정한다. 네이버 회차 시각과 같다."""
+    (monitor,) = load_config(write_config(tmp_path, monitors=[valet_dict()])).monitors
+    assert monitor.expires_at is None
+
+
+def test_rejects_maxerve_target_without_entry_time(tmp_path: Path) -> None:
+    """예약 대상은 입차 시각이다. 네이버 회차 시각처럼 생략할 수 없다."""
+    entry = valet_dict(targets=[{"date": "2026-12-24"}])
+    with pytest.raises(ConfigError, match="times"):
+        load_config(write_config(tmp_path, monitors=[entry]))
+
+
+def test_maxerve_targets_have_the_same_shape_as_naver(tmp_path: Path) -> None:
+    """같은 개념(날짜 + 끝 시각)은 제공자가 달라도 같은 키로 쓴다."""
+    naver = monitor_dict(targets=[{"date": "2026-12-24", "times": ["17:00"]}])
+    valet = valet_dict(targets=[{"date": "2026-12-24", "times": ["17:00"]}])
+    config = load_config(write_config(tmp_path, monitors=[naver, valet]))
+    assert config.monitors[0].targets == config.monitors[1].targets
+
+
+def test_rejects_maxerve_target_with_more_than_one_entry_time(tmp_path: Path) -> None:
+    """입차 시각은 하나뿐이다."""
+    entry = valet_dict(targets=[{"date": "2026-12-24", "times": ["10:00", "17:00"]}])
+    with pytest.raises(ConfigError, match="하나"):
+        load_config(write_config(tmp_path, monitors=[entry]))
+
+
+def test_rejects_singular_time_key(tmp_path: Path) -> None:
+    """키는 네이버와 같은 `times`다. `time`은 오타로 보고 거부한다."""
+    entry = valet_dict(targets=[{"date": "2026-12-24", "time": "17:00"}])
+    with pytest.raises(ConfigError, match="time"):
+        load_config(write_config(tmp_path, monitors=[entry]))
+
+
+def test_rejects_old_maxerve_dates_key(tmp_path: Path) -> None:
+    entry = valet_dict(dates=["2026-12-24"])
+    del entry["targets"]
+    with pytest.raises(ConfigError, match="dates"):
+        load_config(write_config(tmp_path, monitors=[entry]))
+
+
+def test_rejects_maxerve_monitor_with_variants(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="variants"):
+        load_config(write_config(tmp_path, monitors=[valet_dict(variants=[1])]))
+
+
+def test_rejects_enabled_maxerve_monitor_without_targets(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="targets"):
+        load_config(write_config(tmp_path, monitors=[valet_dict(targets=[])]))
+    entry = valet_dict()
+    del entry["targets"]
+    with pytest.raises(ConfigError, match="targets"):
+        load_config(write_config(tmp_path, monitors=[entry]))
+
+
+def test_allows_disabled_maxerve_monitor_without_targets(tmp_path: Path) -> None:
+    (monitor,) = load_config(
+        write_config(tmp_path, monitors=[valet_dict(enabled=False, targets=[])])
+    ).monitors
+    assert monitor.targets == ()
+
+
+def test_rejects_duplicate_maxerve_entry_dates(tmp_path: Path) -> None:
+    entry = valet_dict(
+        targets=[
+            {"date": "2026-12-24", "times": ["10:00"]},
+            {"date": "2026-12-24", "times": ["17:00"]},
+        ]
+    )
+    with pytest.raises(ConfigError, match="중복"):
+        load_config(write_config(tmp_path, monitors=[entry]))
+
+
+@pytest.mark.parametrize(
+    "bad_target",
+    [
+        {"date": "2026-02-30"},
+        {"date": "2026-12-24T17:00"},
+        {"date": 20261224},
+        {"times": ["17:00"]},
+        {"date": "2026-12-24", "times": ["25:00"]},
+        {"date": "2026-12-24", "times": ["5:00"]},
+        {"date": "2026-12-24", "times": [1700]},
+        {"date": "2026-12-24", "times": "17:00"},
+        {"date": "2026-12-24", "times": []},
+        {"date": "2026-12-24", "times": None},
+        "2026-12-24",
+    ],
+)
+def test_rejects_malformed_maxerve_target(tmp_path: Path, bad_target: Any) -> None:
+    with pytest.raises(ConfigError):
+        load_config(write_config(tmp_path, monitors=[valet_dict(targets=[bad_target])]))
+
+
+def test_valet_target_is_dropped_at_its_entry_time(tmp_path: Path) -> None:
+    """입차 시각 이후 알림은 쓸모없다. 네이버 회차처럼 그 시각에 빠진다."""
+    config = load_config(write_config(tmp_path, monitors=[valet_dict()]))
+
+    (monitor,) = active_monitors(config, datetime(2026, 12, 24, 16, 59, tzinfo=KST))
+    assert [target.date for target in monitor.targets] == [date(2026, 12, 24), date(2026, 12, 31)]
+
+    (monitor,) = active_monitors(config, datetime(2026, 12, 24, 17, 0, tzinfo=KST))
+    assert [target.date for target in monitor.targets] == [date(2026, 12, 31)]
+
+
+def test_maxerve_monitor_is_inactive_after_its_last_entry_time(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, monitors=[valet_dict()]))
+    assert len(active_monitors(config, datetime(2026, 12, 31, 9, 59, tzinfo=KST))) == 1
+    assert active_monitors(config, datetime(2026, 12, 31, 10, 0, tzinfo=KST)) == ()
+
+
+def test_maxerve_monitor_still_honours_an_earlier_expires_at(tmp_path: Path) -> None:
+    entry = valet_dict(expires_at="2026-12-20T12:00:00+09:00")
+    config = load_config(write_config(tmp_path, monitors=[entry]))
+    assert len(active_monitors(config, datetime(2026, 12, 20, 11, 59, tzinfo=KST))) == 1
+    assert active_monitors(config, datetime(2026, 12, 20, 12, 1, tzinfo=KST)) == ()
+
+
+def test_groups_all_valet_dates_into_one_request_after_other_providers(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        monitors=[
+            valet_dict(id="v1", targets=[{"date": "2026-12-24", "times": ["17:00"]}]),
+            monitor_dict(),
+            yanolja_dict(),
+            valet_dict(id="v2", targets=[{"date": "2026-12-31", "times": ["10:00"]}]),
+        ],
+    )
+    requests = group_requests(load_config(path).monitors)
+    assert [type(r) for r in requests] == [ScheduleRequest, VariantRequest, ValetRequest]
+    valet = requests[-1]
+    assert isinstance(valet, ValetRequest)
+    assert [(m.id, d) for m, d in valet.slots] == [
+        ("v1", date(2026, 12, 24)),
+        ("v2", date(2026, 12, 31)),
+    ]
+
+
+def test_no_valet_request_without_maxerve_monitors(tmp_path: Path) -> None:
+    requests = group_requests(load_config(write_config(tmp_path)).monitors)
+    assert not any(isinstance(r, ValetRequest) for r in requests)
+
+
+def test_target_count_includes_valet_dates(tmp_path: Path) -> None:
+    (monitor,) = load_config(write_config(tmp_path, monitors=[valet_dict()])).monitors
+    assert target_count(monitor) == 2
 
 
 # --- 설정 로딩과 기본값 병합 ----------------------------------------------

@@ -9,17 +9,21 @@ import time as time_module
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .config import ConfigError, active_monitors, group_requests
 from .http_client import FetchError
+from .maxerve import MaxerveClient
 from .models import (
     BookingIdentifiers,
     Config,
     FetchRequest,
+    MaxerveValet,
     MonitorConfig,
     ScheduleRequest,
+    ValetRequest,
     VariantRequest,
     YanoljaProduct,
 )
@@ -36,6 +40,7 @@ from .state import (
     mark_send_failed,
     save_state,
     slot_key,
+    valet_key,
     variant_key,
 )
 from .yanolja import YanoljaClient
@@ -72,14 +77,17 @@ class Clients:
 
     naver: NaverBookingClient
     yanolja: YanoljaClient
+    maxerve: MaxerveClient
 
     def reset_session(self) -> None:
         self.naver.reset_session()
         self.yanolja.reset_session()
+        self.maxerve.reset_session()
 
     def close(self) -> None:
         self.naver.close()
         self.yanolja.close()
+        self.maxerve.close()
 
 
 @dataclass(frozen=True)
@@ -190,6 +198,8 @@ def check_once(
 def _observe(clients: Clients, request: FetchRequest) -> list[Observation]:
     if isinstance(request, ScheduleRequest):
         return _observe_schedule(clients.naver, request)
+    if isinstance(request, ValetRequest):
+        return _observe_valet(clients.maxerve, request)
     return _observe_product(clients.yanolja, request)
 
 
@@ -256,6 +266,50 @@ def _observe_product(client: YanoljaClient, request: VariantRequest) -> list[Obs
                 failure=None,
                 show_remaining=False,
                 details=(f"상태: 판매 중({variant.status_code})",) if variant.on_sale else (),
+            )
+        )
+    return observations
+
+
+def _observe_valet(client: MaxerveClient, request: ValetRequest) -> list[Observation]:
+    """예약 페이지에서 정원을 한 번 읽고, 입차일마다 예약 건수를 한 번씩 조회한다.
+
+    정원을 못 읽으면 모든 입차일이 실패다. 건수 조회 실패는 그 입차일만 실패다.
+    """
+    rule, page_error = _fetch(
+        client.fetch_capacity_rule, slots=request.slots, request_label="maxerve:reserve"
+    )
+    # 같은 입차일을 감시하는 모니터가 여럿이어도 건수 조회는 한 번만 한다.
+    counts: dict[date, tuple[int | None, str | None]] = {}
+    observations: list[Observation] = []
+    for monitor, entry_date in request.slots:
+        label = entry_date.isoformat()
+        remaining: int | None = None
+        failure = page_error
+        details: tuple[str, ...] = ()
+        if rule is not None:
+            if entry_date not in counts:
+                counts[entry_date] = _fetch(
+                    partial(client.fetch_booked_count, entry_date),
+                    slots=[slot for slot in request.slots if slot[1] == entry_date],
+                    request_label=label,
+                )
+            booked, failure = counts[entry_date]
+            if booked is not None:
+                capacity = rule.capacity_for(entry_date)
+                # 정원이 줄어 건수가 정원을 넘을 수 있다. 음수 잔여는 매진이다.
+                remaining = max(capacity - booked, 0)
+                details = (f"예약 현황: {booked}/{capacity}",)
+        observations.append(
+            Observation(
+                monitor=monitor,
+                key=valet_key(monitor.id, entry_date),
+                log_label=label,
+                notify_label=f"{label} 일반 주차대행",
+                remaining=remaining,
+                failure=failure,
+                show_remaining=True,
+                details=details,
             )
         )
     return observations
@@ -380,10 +434,12 @@ def _apply_target(
     return False, sent
 
 
-def _fingerprint(identifiers: BookingIdentifiers | YanoljaProduct) -> str:
+def _fingerprint(identifiers: BookingIdentifiers | YanoljaProduct | MaxerveValet) -> str:
     """상태가 어느 상품에서 나왔는지 알아보는 지문."""
     if isinstance(identifiers, YanoljaProduct):
         return f"yanolja/{identifiers.product_id}"
+    if isinstance(identifiers, MaxerveValet):
+        return "maxerve/reserve"
     return (
         f"{identifiers.business_type_id}/{identifiers.business_id}/{identifiers.biz_item_id}"
     )

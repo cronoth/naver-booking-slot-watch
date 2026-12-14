@@ -12,12 +12,14 @@ from typing import Any
 import pytest
 import requests
 import responses
+from responses import matchers
 
 from booking_slot_watch.config import Config, load_config
+from booking_slot_watch.maxerve import COUNT_URL, RESERVE_URL, MaxerveClient
 from booking_slot_watch.monitor import Clients, check_once, should_send_heartbeat
 from booking_slot_watch.naver import GRAPHQL_URL, KST, NaverBookingClient
 from booking_slot_watch.notifier import DEFAULT_SERVER_URL, Notifier, NtfyConfig
-from booking_slot_watch.state import SlotState, State, slot_key, variant_key
+from booking_slot_watch.state import SlotState, State, slot_key, valet_key, variant_key
 from booking_slot_watch.yanolja import YanoljaClient, product_url
 
 TOPIC = "topic-for-tests"
@@ -82,6 +84,7 @@ def make_clients(naver: Any = None) -> Clients:
     return Clients(
         naver=naver if naver is not None else NaverBookingClient(sleep=lambda _: None),
         yanolja=YanoljaClient(sleep=lambda _: None),
+        maxerve=MaxerveClient(sleep=lambda _: None),
     )
 
 
@@ -786,3 +789,199 @@ def test_two_monitors_on_the_same_product_share_one_page_fetch(tmp_path: Path) -
     assert len([c for c in responses.calls if c.request.url == PAGE_URL]) == 1
     assert outcome.slots_checked == 2
     assert set(state.slots) == {"a:variant:15375322", "b:variant:15375323"}
+
+
+# --- maxerve 발렛 ------------------------------------------------------------
+
+VALET_DATE = date_type(2026, 12, 24)
+VALET_KEY = valet_key("icn-valet", VALET_DATE)
+
+
+def valet_entry(**overrides: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": "icn-valet",
+        "name": "인천공항 T1 발렛",
+        "enabled": True,
+        "url": RESERVE_URL,
+        "targets": [{"date": "2026-12-24", "times": ["17:00"]}],
+    }
+    entry.update(overrides)
+    return entry
+
+
+def entry_dates(*days: str) -> dict[str, Any]:
+    """입차일만 바꾼 `valet_entry` 덮어쓰기 값. 입차 시각은 모두 17:00이다."""
+    return {"targets": [{"date": day, "times": ["17:00"]} for day in days]}
+
+
+def add_reserve_page(status: int = 200) -> None:
+    body = (FIXTURES / "maxerve_reserve.html").read_text(encoding="utf-8")
+    responses.add(
+        responses.GET,
+        RESERVE_URL,
+        body=body if status == 200 else "error",
+        status=status,
+        content_type="text/html; charset=utf-8",
+    )
+
+
+def add_count(body: str, *, day: str | None = None, status: int = 200) -> None:
+    """`day`를 주면 그 입차일 요청에만 응답한다."""
+    match = [matchers.urlencoded_params_matcher({"u_date": day, "v_type": "D"})] if day else []
+    responses.add(responses.POST, COUNT_URL, body=body, status=status, match=match)
+
+
+def count_calls() -> list[Any]:
+    return [call for call in responses.calls if call.request.url == COUNT_URL]
+
+
+@responses.activate
+def test_valet_full_date_is_recorded_as_sold_out(tmp_path: Path) -> None:
+    add_reserve_page()
+    add_count("700")
+    state = State()
+
+    outcome = run(write_config(tmp_path, [valet_entry()]), state)
+
+    slot = state.slots[VALET_KEY]
+    assert (slot.status, slot.remaining) == ("sold_out", 0)
+    assert slot.fingerprint == "maxerve/reserve"
+    assert ntfy_calls() == []
+    assert (outcome.slots_checked, outcome.slots_failed, outcome.notifications_sent) == (1, 0, 0)
+
+
+@responses.activate
+def test_valet_opening_notifies_with_remaining_and_counts(tmp_path: Path) -> None:
+    add_reserve_page()
+    add_count("699")
+    responses.add(responses.POST, NTFY_URL, json={})
+    state = State()
+
+    outcome = run(write_config(tmp_path, [valet_entry()]), state)
+
+    assert outcome.notifications_sent == 1
+    (call,) = ntfy_calls()
+    assert decode_title(call.request.headers["Title"]) == (
+        "[인천공항 T1 발렛] 예약 가능 — 2026-12-24 일반 주차대행"
+    )
+    assert call.request.headers["Click"] == RESERVE_URL
+    body = (call.request.body or b"").decode("utf-8")
+    assert "잔여 수량: 1" in body
+    assert "예약 현황: 699/700" in body
+    assert state.slots[VALET_KEY].last_notified_remaining == 1
+
+
+@responses.activate
+def test_valet_uses_the_capacity_for_the_entry_date(tmp_path: Path) -> None:
+    """2027년 1~2월은 정원이 300이다. 기본 700으로 계산하면 400석 잔여로 오알림한다."""
+    add_reserve_page()
+    add_count("300")
+
+    run(write_config(tmp_path, [valet_entry(**entry_dates("2027-01-15"))]), state := State())
+
+    slot = state.slots[valet_key("icn-valet", date_type(2027, 1, 15))]
+    assert (slot.status, slot.remaining) == ("sold_out", 0)
+    assert ntfy_calls() == []
+
+
+@responses.activate
+def test_valet_reopen_notifies_once(tmp_path: Path) -> None:
+    config = write_config(tmp_path, [valet_entry()])
+    state = State()
+    add_reserve_page()
+    add_count("700")
+    assert run(config, state).notifications_sent == 0
+
+    responses.reset()
+    add_reserve_page()
+    add_count("699")
+    responses.add(responses.POST, NTFY_URL, json={})
+    assert run(config, state).notifications_sent == 1
+    assert run(config, state).notifications_sent == 0, "같은 잔여가 이어지면 다시 알리지 않는다"
+
+
+@responses.activate
+def test_valet_non_integer_count_is_unknown_not_available(tmp_path: Path) -> None:
+    """사이트 JS처럼 0건으로 읽으면 '700석 잔여' 오알림이 난다."""
+    add_reserve_page()
+    add_count("<html>오류</html>")
+
+    outcome = run(write_config(tmp_path, [valet_entry()]), state := State())
+
+    slot = state.slots[VALET_KEY]
+    assert slot.status == "unknown"
+    assert slot.last_error == "malformed_response"
+    assert ntfy_calls() == []
+    assert outcome.slots_failed == 1
+
+
+@responses.activate
+def test_valet_page_failure_fails_every_date_and_skips_count_requests(tmp_path: Path) -> None:
+    add_reserve_page(status=500)
+    entry = valet_entry(**entry_dates("2026-12-24", "2026-12-31"))
+
+    outcome = run(write_config(tmp_path, [entry]), state := State())
+
+    assert (outcome.slots_checked, outcome.slots_failed) == (2, 2)
+    dates = (VALET_DATE, date_type(2026, 12, 31))
+    assert {state.slots[valet_key("icn-valet", d)].last_error for d in dates} == {"http_error"}
+    assert count_calls() == []
+
+
+@responses.activate
+def test_valet_count_failure_for_one_date_keeps_the_other(tmp_path: Path) -> None:
+    add_reserve_page()
+    add_count("error", day="2026-12-24", status=500)
+    add_count("700", day="2026-12-31")
+    entry = valet_entry(**entry_dates("2026-12-24", "2026-12-31"))
+
+    outcome = run(write_config(tmp_path, [entry]), state := State())
+
+    failed = state.slots[VALET_KEY]
+    assert (failed.status, failed.last_error) == ("unknown", "http_error")
+    assert state.slots[valet_key("icn-valet", date_type(2026, 12, 31))].status == "sold_out"
+    assert (outcome.slots_checked, outcome.slots_failed) == (2, 1)
+
+
+@responses.activate
+def test_valet_overbooked_date_is_sold_out_not_negative(tmp_path: Path) -> None:
+    add_reserve_page()
+    add_count("701")
+
+    run(write_config(tmp_path, [valet_entry()]), state := State())
+
+    slot = state.slots[VALET_KEY]
+    assert (slot.status, slot.remaining) == ("sold_out", 0)
+
+
+@responses.activate
+def test_same_valet_date_in_two_monitors_posts_once(tmp_path: Path) -> None:
+    add_reserve_page()
+    add_count("700")
+    entries = [valet_entry(id="a"), valet_entry(id="b")]
+
+    outcome = run(write_config(tmp_path, entries), state := State())
+
+    assert len(count_calls()) == 1
+    assert len([c for c in responses.calls if c.request.url == RESERVE_URL]) == 1
+    assert outcome.slots_checked == 2
+    assert set(state.slots) == {"a:valet:2026-12-24", "b:valet:2026-12-24"}
+
+
+@responses.activate
+def test_valet_failure_preserves_the_previous_state(tmp_path: Path) -> None:
+    config = write_config(tmp_path, [valet_entry()])
+    state = State()
+    add_reserve_page()
+    add_count("699")
+    responses.add(responses.POST, NTFY_URL, json={})
+    run(config, state)
+
+    responses.reset()
+    add_reserve_page()
+    add_count("오류")
+    run(config, state)
+
+    slot = state.slots[VALET_KEY]
+    assert (slot.status, slot.remaining) == ("available", 1)
+    assert (slot.consecutive_errors, slot.last_error) == (1, "malformed_response")
