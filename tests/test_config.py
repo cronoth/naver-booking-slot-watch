@@ -17,13 +17,16 @@ from booking_slot_watch.config import (
 )
 from booking_slot_watch.models import (
     BookingIdentifiers,
+    Config,
     MaxerveValet,
+    MonitorConfig,
     ScheduleRequest,
     SlotTarget,
     ValetRequest,
     VariantRequest,
     YanoljaProduct,
 )
+from booking_slot_watch.state import variant_key
 
 KST = ZoneInfo("Asia/Seoul")
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +78,11 @@ def monitor_dict(**overrides: Any) -> dict[str, Any]:
     }
     base.update(overrides)
     return base
+
+
+def active_at(config: Config, now: datetime) -> tuple[MonitorConfig, ...]:
+    """야놀자 판매 종료일을 아직 하나도 모르는(첫 조회 전) 상태의 활성 모니터."""
+    return active_monitors(config, now, sale_ends={})
 
 
 def write_config(tmp_path: Path, **overrides: Any) -> Path:
@@ -207,12 +215,12 @@ def test_rejects_duplicate_variant_ids(tmp_path: Path) -> None:
         load_config(write_config(tmp_path, monitors=[yanolja_dict(variants=[1, 2, 1])]))
 
 
-def test_rejects_enabled_yanolja_monitor_without_expires_at(tmp_path: Path) -> None:
-    """회차 시각이 없어 자연 종료 조건이 없다. 만료가 없으면 Actions 연결 실행이 영원히 이어진다."""
+def test_yanolja_monitor_does_not_need_expires_at(tmp_path: Path) -> None:
+    """끝은 상품 페이지의 옵션별 판매 종료일에서 자동으로 정해진다."""
     entry = yanolja_dict()
     del entry["expires_at"]
-    with pytest.raises(ConfigError, match="expires_at"):
-        load_config(write_config(tmp_path, monitors=[entry]))
+    (monitor,) = load_config(write_config(tmp_path, monitors=[entry])).monitors
+    assert monitor.expires_at is None
 
 
 def test_allows_disabled_yanolja_monitor_without_expires_at(tmp_path: Path) -> None:
@@ -386,24 +394,24 @@ def test_valet_target_is_dropped_at_its_entry_time(tmp_path: Path) -> None:
     """입차 시각 이후 알림은 쓸모없다. 네이버 회차처럼 그 시각에 빠진다."""
     config = load_config(write_config(tmp_path, monitors=[valet_dict()]))
 
-    (monitor,) = active_monitors(config, datetime(2026, 12, 24, 16, 59, tzinfo=KST))
+    (monitor,) = active_at(config, datetime(2026, 12, 24, 16, 59, tzinfo=KST))
     assert [target.date for target in monitor.targets] == [date(2026, 12, 24), date(2026, 12, 31)]
 
-    (monitor,) = active_monitors(config, datetime(2026, 12, 24, 17, 0, tzinfo=KST))
+    (monitor,) = active_at(config, datetime(2026, 12, 24, 17, 0, tzinfo=KST))
     assert [target.date for target in monitor.targets] == [date(2026, 12, 31)]
 
 
 def test_maxerve_monitor_is_inactive_after_its_last_entry_time(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[valet_dict()]))
-    assert len(active_monitors(config, datetime(2026, 12, 31, 9, 59, tzinfo=KST))) == 1
-    assert active_monitors(config, datetime(2026, 12, 31, 10, 0, tzinfo=KST)) == ()
+    assert len(active_at(config, datetime(2026, 12, 31, 9, 59, tzinfo=KST))) == 1
+    assert active_at(config, datetime(2026, 12, 31, 10, 0, tzinfo=KST)) == ()
 
 
 def test_maxerve_monitor_still_honours_an_earlier_expires_at(tmp_path: Path) -> None:
     entry = valet_dict(expires_at="2026-12-20T12:00:00+09:00")
     config = load_config(write_config(tmp_path, monitors=[entry]))
-    assert len(active_monitors(config, datetime(2026, 12, 20, 11, 59, tzinfo=KST))) == 1
-    assert active_monitors(config, datetime(2026, 12, 20, 12, 1, tzinfo=KST)) == ()
+    assert len(active_at(config, datetime(2026, 12, 20, 11, 59, tzinfo=KST))) == 1
+    assert active_at(config, datetime(2026, 12, 20, 12, 1, tzinfo=KST)) == ()
 
 
 def test_groups_all_valet_dates_into_one_request_after_other_providers(tmp_path: Path) -> None:
@@ -566,6 +574,26 @@ def test_rejects_expires_at_without_timezone_offset(tmp_path: Path) -> None:
         load_config(path)
 
 
+@pytest.mark.parametrize("entry", [monitor_dict(), yanolja_dict()], ids=["naver", "yanolja"])
+def test_date_only_expires_at_means_2359_kst(tmp_path: Path, entry: dict[str, Any]) -> None:
+    """판매 종료일처럼 날짜만 알 때가 있다. 시각이 없으면 그날 23:59에 끝난다."""
+    entry = {**entry, "expires_at": "2026-11-08"}
+    (monitor,) = load_config(write_config(tmp_path, monitors=[entry])).monitors
+    assert monitor.expires_at == datetime(2026, 11, 8, 23, 59, tzinfo=KST)
+
+
+def test_date_only_expires_at_ends_a_yanolja_monitor_that_night(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, monitors=[yanolja_dict(expires_at="2026-11-08")]))
+    assert len(active_at(config, datetime(2026, 11, 8, 23, 58, tzinfo=KST))) == 1
+    assert active_at(config, datetime(2026, 11, 9, 0, 0, tzinfo=KST)) == ()
+
+
+@pytest.mark.parametrize("bad", ["2026-02-30", "2026-11-8", "20261108"])
+def test_rejects_malformed_date_only_expires_at(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(ConfigError, match="expires_at"):
+        load_config(write_config(tmp_path, monitors=[yanolja_dict(expires_at=bad)]))
+
+
 @pytest.mark.parametrize("threshold", [0, -1])
 def test_rejects_threshold_below_one(tmp_path: Path, threshold: int) -> None:
     path = write_config(
@@ -697,7 +725,7 @@ def test_config_error_message_names_the_monitor(tmp_path: Path) -> None:
 
 def test_active_monitors_skips_disabled(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[monitor_dict(enabled=False)]))
-    assert active_monitors(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST)) == ()
+    assert active_at(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST)) == ()
 
 
 #: 만료 판정만 보려고 대상 시각을 만료 시각(17:00) 뒤로 둔 설정.
@@ -707,12 +735,12 @@ LATE_TARGET = [{"date": "2026-08-29", "times": ["23:00"]}]
 
 def test_active_monitors_skips_expired(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[monitor_dict(targets=LATE_TARGET)]))
-    assert active_monitors(config, datetime(2026, 8, 29, 17, 0, 1, tzinfo=KST)) == ()
+    assert active_at(config, datetime(2026, 8, 29, 17, 0, 1, tzinfo=KST)) == ()
 
 
 def test_active_monitors_keeps_monitor_before_expiry(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[monitor_dict(targets=LATE_TARGET)]))
-    active = active_monitors(config, datetime(2026, 8, 29, 16, 59, tzinfo=KST))
+    active = active_at(config, datetime(2026, 8, 29, 16, 59, tzinfo=KST))
     assert [m.id for m in active] == ["event-20260829"]
 
 
@@ -721,7 +749,7 @@ def test_active_monitors_keeps_monitor_without_expiry(tmp_path: Path) -> None:
     monitor = monitor_dict(targets=[{"date": "2099-06-01", "times": ["11:00"]}])
     del monitor["expires_at"]
     config = load_config(write_config(tmp_path, monitors=[monitor]))
-    active = active_monitors(config, datetime(2099, 1, 1, tzinfo=KST))
+    active = active_at(config, datetime(2099, 1, 1, tzinfo=KST))
     assert [m.id for m in active] == ["event-20260829"]
 
 
@@ -735,7 +763,7 @@ def test_active_monitors_mixes_active_and_inactive(tmp_path: Path) -> None:
         ],
     )
     config = load_config(path)
-    active = active_monitors(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST))
+    active = active_at(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST))
     assert [m.id for m in active] == ["alive"]
 
 
@@ -749,7 +777,7 @@ def test_past_target_dates_are_dropped(tmp_path: Path) -> None:
     )
     config = load_config(write_config(tmp_path, monitors=[entry]))
 
-    (monitor,) = active_monitors(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST))
+    (monitor,) = active_at(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST))
     assert [target.date for target in monitor.targets] == [date(2026, 8, 29)]
 
 
@@ -757,7 +785,7 @@ def test_today_is_kept_while_a_target_time_is_still_ahead(tmp_path: Path) -> Non
     entry = monitor_dict(targets=[{"date": "2026-07-28", "times": ["11:00"]}])
     config = load_config(write_config(tmp_path, monitors=[entry]))
 
-    active = active_monitors(config, datetime(2026, 7, 28, 10, 59, tzinfo=KST))
+    active = active_at(config, datetime(2026, 7, 28, 10, 59, tzinfo=KST))
     assert [t.date for m in active for t in m.targets] == [date(2026, 7, 28)]
 
 
@@ -766,7 +794,7 @@ def test_past_times_today_are_dropped(tmp_path: Path) -> None:
     entry = monitor_dict(targets=[{"date": "2026-07-28", "times": ["11:00", "14:30", "17:00"]}])
     config = load_config(write_config(tmp_path, monitors=[entry]))
 
-    (monitor,) = active_monitors(config, datetime(2026, 7, 28, 14, 30, tzinfo=KST))
+    (monitor,) = active_at(config, datetime(2026, 7, 28, 14, 30, tzinfo=KST))
 
     times = [t.strftime("%H:%M") for t in monitor.targets[0].times]
     assert times == ["17:00"], "시작 시각과 같으면 이미 지난 것으로 다룬다"
@@ -776,14 +804,14 @@ def test_monitor_goes_inactive_when_every_time_today_has_passed(tmp_path: Path) 
     entry = monitor_dict(targets=[{"date": "2026-07-28", "times": ["11:00"]}])
     config = load_config(write_config(tmp_path, monitors=[entry]))
 
-    assert active_monitors(config, datetime(2026, 7, 28, 23, 0, tzinfo=KST)) == ()
+    assert active_at(config, datetime(2026, 7, 28, 23, 0, tzinfo=KST)) == ()
 
 
 def test_future_dates_ignore_the_current_time_of_day(tmp_path: Path) -> None:
     entry = monitor_dict(targets=[{"date": "2026-07-29", "times": ["11:00"]}])
     config = load_config(write_config(tmp_path, monitors=[entry]))
 
-    (monitor,) = active_monitors(config, datetime(2026, 7, 28, 23, 0, tzinfo=KST))
+    (monitor,) = active_at(config, datetime(2026, 7, 28, 23, 0, tzinfo=KST))
     assert [t.strftime("%H:%M") for t in monitor.targets[0].times] == ["11:00"]
 
 
@@ -793,7 +821,7 @@ def test_past_time_filtering_uses_korean_time(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[entry]))
 
     # UTC 2026-07-28 01:00 == KST 10:00. 11:00 회차는 아직 남아 있다.
-    (monitor,) = active_monitors(config, datetime(2026, 7, 28, 1, 0, tzinfo=UTC))
+    (monitor,) = active_at(config, datetime(2026, 7, 28, 1, 0, tzinfo=UTC))
     assert [t.strftime("%H:%M") for t in monitor.targets[0].times] == ["11:00"]
 
 
@@ -801,7 +829,7 @@ def test_monitor_with_only_past_dates_becomes_inactive(tmp_path: Path) -> None:
     entry = monitor_dict(targets=[{"date": "2026-07-20", "times": ["11:00"]}])
     config = load_config(write_config(tmp_path, monitors=[entry]))
 
-    assert active_monitors(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST)) == ()
+    assert active_at(config, datetime(2026, 7, 28, 14, 0, tzinfo=KST)) == ()
 
 
 def test_past_date_filtering_uses_korean_time(tmp_path: Path) -> None:
@@ -811,7 +839,7 @@ def test_past_date_filtering_uses_korean_time(tmp_path: Path) -> None:
 
     # UTC 2026-07-27 16:00 == KST 2026-07-28 01:00. 대상 날짜는 '오늘'이다.
     utc_now = datetime(2026, 7, 27, 16, 0, tzinfo=UTC)
-    assert len(active_monitors(config, utc_now)) == 1
+    assert len(active_at(config, utc_now)) == 1
 
 
 # --- 활성 대상: 야놀자 ------------------------------------------------------
@@ -821,18 +849,77 @@ def test_yanolja_monitor_is_active_regardless_of_time_of_day(tmp_path: Path) -> 
     """회차 시각이 없으므로 지난 회차 걷어내기가 적용되지 않는다."""
     config = load_config(write_config(tmp_path, monitors=[yanolja_dict()]))
     now = datetime(2026, 11, 8, 23, 0, tzinfo=KST)
-    (monitor,) = active_monitors(config, now)
+    (monitor,) = active_at(config, now)
     assert monitor.variants == (15375322, 15375323)
 
 
 def test_expired_yanolja_monitor_is_inactive(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[yanolja_dict()]))
-    assert active_monitors(config, datetime(2026, 11, 9, 0, 0, tzinfo=KST)) == ()
+    assert active_at(config, datetime(2026, 11, 9, 0, 0, tzinfo=KST)) == ()
 
 
 def test_disabled_yanolja_monitor_is_inactive(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, monitors=[yanolja_dict(enabled=False)]))
-    assert active_monitors(config, datetime(2026, 10, 19, 0, 0, tzinfo=KST)) == ()
+    assert active_at(config, datetime(2026, 10, 19, 0, 0, tzinfo=KST)) == ()
+
+
+def yanolja_without_expiry() -> dict[str, Any]:
+    entry = yanolja_dict()
+    del entry["expires_at"]
+    return entry
+
+
+#: 판매 종료일이 알려진 옵션. 나머지 옵션(15375323)은 아직 모른다.
+KNOWN_END = {variant_key("vivaldi-premium", 15375322): date(2026, 11, 8)}
+
+
+def test_variant_drops_at_2359_of_its_sale_end_date(tmp_path: Path) -> None:
+    """판매 종료일에는 시각이 없다. 그날 23:59에 빠진다(네이버 회차·maxerve 입차 시각과 같게)."""
+    config = load_config(write_config(tmp_path, monitors=[yanolja_without_expiry()]))
+
+    (monitor,) = active_monitors(
+        config, datetime(2026, 11, 8, 23, 58, tzinfo=KST), sale_ends=KNOWN_END
+    )
+    assert monitor.variants == (15375322, 15375323)
+
+    (monitor,) = active_monitors(
+        config, datetime(2026, 11, 8, 23, 59, tzinfo=KST), sale_ends=KNOWN_END
+    )
+    assert monitor.variants == (15375323,)
+
+
+def test_variant_with_unknown_sale_end_stays_until_the_first_check(tmp_path: Path) -> None:
+    """첫 조회 전에는 끝을 모른다. 조회해야 끝을 알 수 있으므로 남긴다."""
+    config = load_config(write_config(tmp_path, monitors=[yanolja_without_expiry()]))
+    (monitor,) = active_at(config, datetime(2099, 1, 1, tzinfo=KST))
+    assert monitor.variants == (15375322, 15375323)
+
+
+def test_yanolja_monitor_is_inactive_once_every_variant_ended(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, monitors=[yanolja_without_expiry()]))
+    ends = {
+        variant_key("vivaldi-premium", 15375322): date(2026, 11, 8),
+        variant_key("vivaldi-premium", 15375323): date(2026, 11, 1),
+    }
+    assert active_monitors(config, datetime(2026, 11, 9, 0, 0, tzinfo=KST), sale_ends=ends) == ()
+
+
+def test_sale_end_of_another_monitor_does_not_apply(tmp_path: Path) -> None:
+    """상태 키에 모니터 id가 들어간다. 같은 옵션이라도 다른 모니터의 기록은 쓰지 않는다."""
+    entry = {**yanolja_without_expiry(), "id": "other"}
+    config = load_config(write_config(tmp_path, monitors=[entry]))
+    (monitor,) = active_monitors(
+        config, datetime(2026, 11, 9, 0, 0, tzinfo=KST), sale_ends=KNOWN_END
+    )
+    assert monitor.variants == (15375322, 15375323)
+
+
+def test_earlier_expires_at_still_cuts_a_yanolja_monitor(tmp_path: Path) -> None:
+    config = load_config(
+        write_config(tmp_path, monitors=[yanolja_dict(expires_at="2026-11-01T12:00:00+09:00")])
+    )
+    now = datetime(2026, 11, 1, 12, 1, tzinfo=KST)
+    assert active_monitors(config, now, sale_ends=KNOWN_END) == ()
 
 
 # --- 요청 그룹화 ----------------------------------------------------------

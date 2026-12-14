@@ -8,6 +8,7 @@
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time
@@ -15,6 +16,9 @@ from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
 STATE_VERSION = 1
+
+#: `date.fromisoformat`은 `20261108`도 받는다. 형식은 정규식으로 먼저 고정한다.
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 SlotStatus = Literal["unknown", "sold_out", "available"]
 _VALID_STATUSES = frozenset(get_args(SlotStatus))
@@ -48,6 +52,9 @@ class SlotState:
     #: 이전 상품의 알림 기록이 새 상품에 적용되는 것을 막는다.
     #: `None`은 지문을 남기기 전의 상태 파일이며 일치로 취급한다.
     fingerprint: str | None = None
+    #: 야놀자 옵션의 판매 종료일(상품 페이지 `saleEndDate`). 그날 23:59에 감시가 끝난다.
+    #: 설정에 시각이 없는 대상의 끝을 조회로 알아내 남긴다. 다른 제공자와 첫 조회 전은 `None`.
+    sale_end_date: date | None = None
 
 
 @dataclass
@@ -75,6 +82,15 @@ def variant_key(monitor_id: str, variant_id: int) -> str:
 def valet_key(monitor_id: str, target_date: date) -> str:
     """`{monitor_id}:valet:{YYYY-MM-DD}` 형식의 maxerve 입차일 상태 키. 회차 키와 겹치지 않는다."""
     return f"{monitor_id}:valet:{target_date.isoformat()}"
+
+
+def sale_end_dates(state: State) -> dict[str, date]:
+    """조회로 알아낸 판매 종료일. 상태 키 → 날짜. 아직 모르는 대상은 빠진다."""
+    return {
+        key: slot.sale_end_date
+        for key, slot in state.slots.items()
+        if slot.sale_end_date is not None
+    }
 
 
 def record_success(
@@ -320,7 +336,7 @@ def _read_existing(path: Path) -> Any:
 
 def _dump_slot_state(slot: SlotState) -> dict[str, Any]:
     dumped = asdict(slot)
-    for key in ("last_checked_at", "last_changed_at"):
+    for key in ("last_checked_at", "last_changed_at", "sale_end_date"):
         value = dumped[key]
         dumped[key] = value.isoformat() if value is not None else None
     return dumped
@@ -340,10 +356,22 @@ def _parse_slot_state(key: str, raw: Any) -> SlotState:
         last_notified_remaining=_parse_optional_int(key, raw, "last_notified_remaining"),
         consecutive_errors=_parse_optional_int(key, raw, "consecutive_errors") or 0,
         last_error=_parse_optional_str(key, raw, "last_error"),
-        # 두 필드는 나중에 추가됐다. 없으면 기존 상태 파일이므로 기본값으로 읽는다.
+        # 아래 필드는 나중에 추가됐다. 없으면 기존 상태 파일이므로 기본값으로 읽는다.
         error_alert_sent=_parse_optional_bool(key, raw, "error_alert_sent") or False,
         fingerprint=_parse_optional_str(key, raw, "fingerprint"),
+        sale_end_date=_parse_sale_end_date(key, raw.get("sale_end_date")),
     )
+
+
+def _parse_sale_end_date(key: str, value: Any) -> date | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _ISO_DATE.match(value):
+        raise StateError(f"슬롯 {key}의 sale_end_date가 YYYY-MM-DD가 아니다: {value!r}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise StateError(f"슬롯 {key}의 sale_end_date가 실제 날짜가 아니다: {value!r}") from exc
 
 
 def _parse_optional_bool(key: str, raw: dict[str, Any], name: str) -> bool | None:

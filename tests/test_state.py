@@ -16,6 +16,7 @@ from booking_slot_watch.state import (
     load_state,
     record_error,
     record_success,
+    sale_end_dates,
     save_state,
     slot_key,
     valet_key,
@@ -99,6 +100,16 @@ def test_round_trip_preserves_every_field(tmp_path: Path) -> None:
                 consecutive_errors=3,
                 last_error="rate_limited",
             ),
+            "vivaldi:variant:15375322": SlotState(
+                status="sold_out",
+                remaining=0,
+                last_checked_at=T1,
+                last_changed_at=T0,
+                last_notified_remaining=None,
+                consecutive_errors=0,
+                last_error=None,
+                sale_end_date=date(2026, 11, 8),
+            ),
         },
         heartbeat_last_sent=date(2026, 7, 28),
         outage_alert_sent=True,
@@ -135,6 +146,7 @@ def test_saved_file_matches_documented_shape(tmp_path: Path) -> None:
         "last_error",
         "error_alert_sent",
         "fingerprint",
+        "sale_end_date",
     }
 
 
@@ -179,9 +191,10 @@ def test_missing_optional_fields_load_as_none(tmp_path: Path) -> None:
     assert slot.status == "unknown"
     assert slot.last_checked_at is None
     assert slot.last_notified_remaining is None
-    # 나중에 추가된 두 필드. 기존 상태 파일을 그대로 읽어야 한다.
+    # 나중에 추가된 필드. 기존 상태 파일을 그대로 읽어야 한다.
     assert slot.error_alert_sent is False
     assert slot.fingerprint is None
+    assert slot.sale_end_date is None
     assert load_state(path).outage_alert_sent is False
     assert load_state(path).recovery_alert_pending is False
 
@@ -197,6 +210,31 @@ def test_non_boolean_error_alert_sent_is_a_fatal_error(tmp_path: Path) -> None:
 
     with pytest.raises(StateError):
         load_state(path)
+
+
+@pytest.mark.parametrize("bad", ["2026/11/08", "2026-02-30", 20261108])
+def test_malformed_sale_end_date_is_a_fatal_error(tmp_path: Path, bad: Any) -> None:
+    path = state_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    payload = {
+        "version": STATE_VERSION,
+        "slots": {"k": {"status": "sold_out", "sale_end_date": bad}},
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(StateError):
+        load_state(path)
+
+
+def test_sale_end_dates_lists_only_known_ends() -> None:
+    known = replace(record_error(None, "timeout", T1), sale_end_date=date(2026, 11, 8))
+    state = State(slots={"v:variant:1": known, "v:variant:2": record_error(None, "timeout", T1)})
+    assert sale_end_dates(state) == {"v:variant:1": date(2026, 11, 8)}
+
+
+def test_error_keeps_a_known_sale_end_date() -> None:
+    known = replace(record_error(None, "timeout", T1), sale_end_date=date(2026, 11, 8))
+    assert record_error(known, "timeout", T2).sale_end_date == date(2026, 11, 8)
 
 
 def test_non_boolean_outage_alert_sent_is_a_fatal_error(tmp_path: Path) -> None:

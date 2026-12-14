@@ -17,11 +17,11 @@ from zoneinfo import ZoneInfo
 from .config import ConfigError, active_monitors, load_config, parse_monitor_url, target_count
 from .http_client import FetchError
 from .maxerve import MaxerveClient
-from .models import Config, YanoljaProduct
+from .models import Config, MonitorConfig, YanoljaProduct
 from .monitor import Clients, check_once, loop_settings_from_env, run_loop
 from .naver import NaverBookingClient
 from .notifier import Notifier, NotifierConfigError, ntfy_config_from_env
-from .state import StateError, load_state, save_state
+from .state import StateError, load_state, sale_end_dates, save_state
 from .yanolja import YanoljaClient
 
 KST = ZoneInfo("Asia/Seoul")
@@ -86,9 +86,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _dispatch(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     if args.command == "validate-config":
-        return _validate_config(args.config)
+        return _validate_config(args.config, args.state)
     if args.command == "has-active-targets":
-        return _has_active_targets(args.config)
+        return _has_active_targets(args.config, args.state)
     if args.command == "send-test-notification":
         return _send_test_notification(env)
     if args.command == "send-ops-alert":
@@ -103,9 +103,9 @@ def _dispatch(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return EXIT_RUNTIME_ERROR
 
 
-def _validate_config(config_path: Path) -> int:
+def _validate_config(config_path: Path, state_path: Path) -> int:
     config = load_config(config_path)
-    active = active_monitors(config, _now())
+    active = _active(config, state_path)
     logger.info(
         "설정 정상: monitors=%d active=%d slots=%d",
         len(config.monitors),
@@ -115,9 +115,9 @@ def _validate_config(config_path: Path) -> int:
     return EXIT_OK
 
 
-def _has_active_targets(config_path: Path) -> int:
+def _has_active_targets(config_path: Path, state_path: Path) -> int:
     config = load_config(config_path)
-    active = active_monitors(config, _now())
+    active = _active(config, state_path)
     slots = sum(target_count(monitor) for monitor in active)
     if not slots:
         logger.info("활성 대상 없음")
@@ -250,6 +250,11 @@ def _install_stop_handlers() -> Callable[[], bool]:
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, handler)
     return lambda: stopped
+
+
+def _active(config: Config, state_path: Path) -> tuple[MonitorConfig, ...]:
+    """야놀자 판매 종료일은 조회 때 상태 파일에 남는다. 네트워크 없이 그 값으로 판단한다."""
+    return active_monitors(config, _now(), sale_ends=sale_end_dates(load_state(state_path)))
 
 
 def _count_slots(config: Config) -> int:
