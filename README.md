@@ -1,6 +1,6 @@
 # naver-booking-slot-watch
 
-네이버 예약 상품의 **특정 날짜·특정 시간 회차** 잔여석을 감시하고, 매진이 풀리면 [`ntfy`](https://ntfy.sh)로 폰에 알림을 보낸다. 야놀자 레저 상품은 **옵션(variant)별 판매 상태**(품절 → 판매 중)를 같은 방식으로 감시한다.
+네이버 예약 상품의 **특정 날짜·특정 시간 회차** 잔여석을 감시하고, 매진이 풀리면 [`ntfy`](https://ntfy.sh)로 폰에 알림을 보낸다. 야놀자 레저 상품은 **옵션(variant)별 판매 상태**(품절 → 판매 중)를, 인천공항 제1여객터미널 공식 주차대행(maxerve)은 **입차일별 일반 주차대행 잔여석**을 같은 방식으로 감시한다.
 
 ```
 [8월 29일 예약] 예약 가능 — 2026-08-29 14:30
@@ -14,6 +14,7 @@
 - 여러 예약 URL, URL마다 여러 날짜, 날짜마다 여러 시간 회차
 - 회차별 잔여 수량 확인과 회차별 독립 상태 관리
 - 야놀자 레저 상품의 옵션별 판매 상태(`SOLD_OUT` → `IN_SALE`) 감시. 수량은 보지 않는다
+- 인천공항 T1 발렛(maxerve)의 입차일별 일반 주차대행 잔여석(정원 − 예약 건수) 감시
 - `매진 → 예약 가능` 전환 알림
 - 예약 가능 상태에서 잔여 수량이 늘 때 재알림(선택)
 - 중복 알림 방지
@@ -25,7 +26,8 @@
 
 - **자동 예약을 하지 않는다.** 알림만 보낸다.
 - 네이버 로그인·쿠키·CAPTCHA를 다루지 않는다.
-- Playwright로 페이지를 렌더링하지 않는다. 네이버는 GraphQL API를 직접 호출하고, 야놀자는 상품 페이지 HTML에 들어 있는 `__NEXT_DATA__` JSON을 읽는다.
+- maxerve 예약 양식 입력·휴대폰 인증 요청을 하지 않는다. 프리미엄 주차대행은 감시하지 않는다.
+- Playwright로 페이지를 렌더링하지 않는다. 네이버는 GraphQL API를 직접 호출하고, 야놀자는 상품 페이지 HTML에 들어 있는 `__NEXT_DATA__` JSON을, maxerve는 예약 페이지 JS의 정원과 `usedate_check.aspx`의 예약 건수를 읽는다.
 
 ## 동작 방식
 
@@ -34,6 +36,8 @@ monitors.json ─┬─ 네이버: 상품+날짜로 묶어 GraphQL hourlySchedul
                │     └─ 응답에서 회차별 unitStock - unitBookingCount 계산
                ├─ 야놀자: 상품으로 묶어 상품 페이지 HTML 1회 조회
                │     └─ __NEXT_DATA__의 variantStatusCode가 IN_SALE이면 1, 아니면 0
+               ├─ maxerve: 예약 페이지 1회 조회(정원 규칙) + 입차일마다 예약 건수 1회
+               │     └─ 잔여 = max(정원 - 건수, 0)
                └─ 대상마다
                      ├─ 잔여 >= 기준 → available → 이전 상태와 비교해 알림 판단
                      ├─ 잔여 <  기준 → sold_out
@@ -43,6 +47,8 @@ monitors.json ─┬─ 네이버: 상품+날짜로 묶어 GraphQL hourlySchedul
 ```
 
 야놀자 페이지의 `quantityPerPerson` 같은 숫자는 구매 수량 선택 상한이지 재고가 아니다(품절 옵션에도 숫자가 남아 있다). 그래서 상태 코드만 본다.
+
+maxerve 정원은 예약 페이지 JS(`var cnt = 700;`과 기간별 `cnt = 300;`)에서 조회할 때마다 읽는다. 사이트가 정원을 바꾸면 그대로 따라간다. 사이트 JS는 건수 응답이 숫자가 아니면 0건(=빈자리)으로 읽지만, 여기서는 조회 실패(`malformed_response`)로 다룬다.
 
 **조회 실패를 매진으로 취급하지 않는다.** API 오류와 `0석`은 다른 사건이므로 `unknown`으로 두고 직전 정상 상태를 유지한다. 이게 이 도구의 핵심 계약이다.
 
@@ -93,20 +99,35 @@ uv run booking-slot-watch --help
   "name": "비발디 26/27 프리미엄 시즌패스",
   "enabled": true,
   "url": "https://leisure-web.yanolja.com/leisure/10374449",
-  "variants": [15375322, 15375323],
-  "expires_at": "2026-11-08T23:59:00+09:00"
+  "variants": [15375322, 15375323]
+}
+```
+
+인천공항 T1 발렛(maxerve)은 네이버와 같은 모양의 `targets`에 입차일(`date`)과 입차 시각(`times`, 하나)을 쓴다. 일반 주차대행만 본다. 전화번호·차량번호·편명은 감시에 필요 없으므로 넣지 않는다(공개 저장소다).
+
+```json
+{
+  "id": "icn-t1-valet-20261224",
+  "name": "인천공항 T1 발렛 (12/24 입차)",
+  "enabled": true,
+  "url": "https://maxerve-mparking.com/reserve/",
+  "targets": [{ "date": "2026-12-24", "times": ["17:00"] }]
 }
 ```
 
 지켜야 할 것:
 
-- `id`는 저장소 전체에서 유일해야 한다. 상태 키가 네이버는 `{id}:{date}:{time}`, 야놀자는 `{id}:variant:{variantId}`다.
-- `expires_at`에는 timezone offset을 반드시 넣는다(`+09:00`). 없으면 설정 오류다.
-- `times`는 `HH:MM` 형식이다. `9:00`이나 `09:00:00`은 거부된다.
-- 야놀자 모니터에는 `targets`를, 네이버 모니터에는 `variants`를 쓸 수 없다. 야놀자 모니터의 `notify_when_remaining_at_least`는 `1`만 허용한다(판매 상태만 보므로 잔여는 0 또는 1이다).
-- 활성 야놀자 모니터에는 `expires_at`이 필수다. 회차 시각이 없어 지난 회차 걷어내기가 적용되지 않으므로, 만료가 없으면 감시가 영원히 이어진다. 판매 종료일을 넣는다.
+- `id`는 저장소 전체에서 유일해야 한다. 상태 키가 네이버는 `{id}:{date}:{time}`, 야놀자는 `{id}:variant:{variantId}`, maxerve는 `{id}:valet:{date}`다.
+- 감시 대상에는 항상 끝이 있다. 끝은 날짜에 시각을 붙여 정한다.
+  - 네이버: 각 회차 시각. 시각이 곧 예약할 회차라 `times`는 필수다.
+  - maxerve: 입차 시각. 네이버와 같은 이유로 `times`(하나)는 필수다.
+  - 야놀자: 옵션별 판매 종료일. 상품 페이지(`saleEndDate`)에서 조회 때 읽어 상태 파일에 남긴다. 날짜만 있으므로 그날 23:59에 끝난다. 첫 조회 전에는 종료일을 모르므로 감시하고, 첫 조회에서 채운다.
+- `expires_at`은 세 제공자 모두 선택이며 위 끝보다 일찍 끊을 때 쓴다. timezone offset을 넣은 시각(`2026-11-08T18:00:00+09:00`)이나 날짜만(`2026-11-08` → 그날 23:59 KST) 쓴다. offset 없는 시각은 설정 오류다.
+- `times`는 `HH:MM` 배열이다. `9:00`이나 `09:00:00`은 거부된다.
+- 야놀자 모니터에는 `targets`를, 네이버·maxerve 모니터에는 `variants`를 쓸 수 없다. 야놀자 모니터의 `notify_when_remaining_at_least`는 `1`만 허용한다(판매 상태만 보므로 잔여는 0 또는 1이다).
+- maxerve 입차 시각은 하나만 쓴다. 입차 당일도 입차 시각 전까지 감시하고(사이트가 당일 예약을 받는다), 입차 시각이 되면 빠진다. 입차 건마다 모니터를 하나씩 둔다.
 - 중단은 `"enabled": false` 또는 `expires_at`을 과거로 두면 된다.
-- 같은 URL·같은 날짜의 여러 시간은 GraphQL 호출 한 번으로, 같은 야놀자 상품의 여러 옵션은 페이지 조회 한 번으로 묶인다.
+- 같은 URL·같은 날짜의 여러 시간은 GraphQL 호출 한 번으로, 같은 야놀자 상품의 여러 옵션은 페이지 조회 한 번으로 묶인다. maxerve는 예약 페이지를 한 번 읽고, 같은 입차일은 여러 모니터가 감시해도 건수를 한 번만 조회한다.
 
 형식 예시는 [`monitors.example.json`](monitors.example.json), 전체 필드 정의는 [`docs/CONFIG_AND_STATE.md`](docs/CONFIG_AND_STATE.md)에 있다.
 
@@ -262,6 +283,7 @@ src/booking_slot_watch/
   http_client.py         재시도·백오프·Session 교체 공통 베이스와 FetchError
   naver.py               hourlySchedule 클라이언트와 응답 파싱 순수 함수
   yanolja.py             상품 페이지 HTML 클라이언트와 __NEXT_DATA__ 파싱 순수 함수
+  maxerve.py             발렛 예약 페이지 정원·예약 건수 클라이언트와 파싱 순수 함수
   state.py               상태 파일 입출력, 상태 전이, 알림 판단 순수 함수
   notifier.py            ntfy 전송
   monitor.py             1회 조회 오케스트레이션과 반복 루프
@@ -281,7 +303,7 @@ state/availability.json  회차별 상태 (Actions가 커밋한다)
 - `slot_not_found` — 그 날짜에 다른 회차는 있는데 **지정한 시간이 없다.** `monitors.json`의 `times`가 실제 회차와 다르다. 이게 가장 흔한 원인이다.
 - `empty_schedule` — 그 날짜에 회차가 아예 없다. 판매일이 아니다.
 - `variant_not_found` — 야놀자 상품 페이지에 **지정한 variantId가 없다.** `list-variants`로 ID를 다시 확인한다.
-- `malformed_response` — 네이버가 응답 구조를 바꿨거나, 야놀자가 상품 페이지 대신 Cloudflare 챌린지·대기열 페이지를 돌려줬다. 계속되면 파서나 요청 헤더를 손봐야 한다.
+- `malformed_response` — 네이버가 응답 구조를 바꿨거나, 야놀자가 상품 페이지 대신 Cloudflare 챌린지·대기열 페이지를 돌려줬거나, maxerve 예약 페이지의 정원 JS 형식이 바뀌었거나 건수 응답이 숫자가 아니다. 계속되면 파서나 요청 헤더를 손봐야 한다.
 - `rate_limited` — 403/429다. 자동으로 백오프하지만 계속되면 `CHECK_INTERVAL_SEC`를 올린다.
 
 **매진인데 알림이 왔다 / 잔여가 있는데 안 온다**
@@ -320,7 +342,8 @@ Actions 로그의 `error=` 값을 본다. `error=` 값이 있으면 `malformed_r
 - **공개 저장소다.** `monitors.json`의 예약 URL·모니터 이름·날짜·시간, 상태 파일에 기록된 잔여 수량, Actions 로그가 모두 공개된다. `NTFY_TOPIC`과 `NTFY_TOKEN`은 Secret에만 저장한다.
 - **네이버 GraphQL은 공식 공개 API가 아니다.** 웹 프런트엔드가 쓰는 내부 인터페이스에 의존하므로 네이버가 응답 구조를 바꾸면 동작이 깨진다. 실제로 참고했던 저장소가 쓰던 `saleStartDate` 필드는 이미 스키마에서 사라졌다.
 - **야놀자 상품 페이지의 `__NEXT_DATA__`도 공개 API가 아니다.** 페이지에 Cloudflare 봇 관리가 걸려 있어 GitHub Actions IP에서 챌린지 페이지를 받을 수 있다. 그러면 `malformed_response`나 `rate_limited`가 이어지고 `감시 실패` 알림이 온다.
-- Actions를 무기한 상시 서버로 쓰는 것은 보장된 운영 모델이 아니다. 감시가 끝나면 자동으로 멈추도록 `expires_at`을 넣는다.
+- **maxerve 예약 페이지와 `usedate_check.aspx`도 공개 API가 아니다.** 정원을 페이지 JS에서 읽으므로 형식이 바뀌면 `malformed_response`가 이어지고 조회 실패 알림이 온다. 이때도 잔여석을 지어내지 않는다.
+- Actions를 무기한 상시 서버로 쓰는 것은 보장된 운영 모델이 아니다. 모든 감시 대상에는 끝(회차 시각·입차 시각·판매 종료일)이 있어 다 지나면 연결 실행이 멈춘다. 야놀자는 상품 페이지를 한 번도 읽지 못하면 판매 종료일을 알 수 없어 감시가 이어진다. 이때는 조회 실패 알림이 오므로 `enabled`를 끄거나 `expires_at`을 넣는다.
 - 이 도구는 알림만 보낸다. 예약은 사람이 한다.
 
 ## 설계 문서
