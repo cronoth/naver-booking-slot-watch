@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-16T11:19:28.263656+09:00",
+  "updated_at": "2026-12-16T17:00:51.267420+09:00",
   "slots": {
     "deoksugung-20261122:2026-11-22:10:00": {
       "status": "sold_out",
@@ -64,9 +64,9 @@
     },
     "icn-t1-valet-20261224:valet:2026-12-24": {
       "status": "available",
-      "remaining": 100,
-      "last_checked_at": "2026-12-16T11:19:28.263656+09:00",
-      "last_changed_at": "2026-12-16T11:19:28.263656+09:00",
+      "remaining": 27,
+      "last_checked_at": "2026-12-16T17:00:51.267420+09:00",
+      "last_changed_at": "2026-12-16T16:59:49.268825+09:00",
       "last_notified_remaining": 100,
       "consecutive_errors": 0,
       "last_error": null,
@@ -76,9 +76,9 @@
     },
     "icn-t1-valet-20261231:valet:2026-12-31": {
       "status": "available",
-      "remaining": 100,
-      "last_checked_at": "2026-12-16T11:19:28.263656+09:00",
-      "last_changed_at": "2026-12-16T11:19:28.263656+09:00",
+      "remaining": 55,
+      "last_checked_at": "2026-12-16T17:00:51.267420+09:00",
+      "last_changed_at": "2026-12-16T17:00:51.267420+09:00",
       "last_notified_remaining": 100,
       "consecutive_errors": 0,
       "last_error": null,
